@@ -1,0 +1,227 @@
+[
+  {
+    "title": "Russia launches full-scale military invasion of Ukraine as explosions hit Kyiv",
+    "expected_status": "RED",
+    "category": "geopolitical_war"
+  },
+  {
+    "title": "Regulators shut down Silicon Valley Bank in largest U.S. bank failure since 2008 as FDIC takes control",
+    "expected_status": "RED",
+    "category": "banking_crisis"
+  },
+  {
+    "title": "Swiss authorities orchestrate emergency weekend rescue of Credit Suisse by UBS to avert banking collapse",
+    "expected_status": "RED",
+    "category": "banking_crisis"
+  },
+  {
+    "title": "Federal Reserve slashes interest rates to near zero in rare emergency Sunday inter-meeting cut",
+    "expected_status": "RED",
+    "category": "central_bank_emergency"
+  },
+  {
+    "title": "Circuit breakers halt Wall Street trading for 15 minutes as S&P 500 plunges 7% at the open",
+    "expected_status": "RED",
+    "category": "market_crash_halt"
+  },
+  {
+    "title": "Nifty and Sensex hit 10% lower circuit breaker as Indian stock exchanges halt trading for 45 minutes",
+    "expected_status": "RED",
+    "category": "market_crash_halt"
+  },
+  {
+    "title": "Japan's Nikkei 225 plunges 12.4% in worst single-day crash since 1987 Black Monday",
+    "expected_status": "RED",
+    "category": "market_crash"
+  },
+  {
+    "title": "Israel and Iran trade direct missile strikes across Middle East in sudden military escalation",
+    "expected_status": "RED",
+    "category": "geopolitical_war"
+  },
+  {
+    "title": "Government orders immediate nationwide lockdown halting all non-essential travel and commerce",
+    "expected_status": "RED",
+    "category": "macro_lockdown"
+  },
+  {
+    "title": "Major emerging economy announces immediate sovereign debt default, suspending foreign bond payments",
+    "expected_status": "RED",
+    "category": "sovereign_default"
+  },
+  {
+    "title": "RBI announces emergency liquidity injection and unscheduled repo cut to calm severe banking stress",
+    "expected_status": "RED",
+    "category": "central_bank_emergency"
+  },
+  {
+    "title": "Lehman Brothers files for Chapter 11 bankruptcy protection as global credit markets freeze",
+    "expected_status": "RED",
+    "category": "banking_crisis"
+  },
+  {
+    "title": "Major European clearinghouse suspends margin settlements following sudden flash crash across equity futures",
+    "expected_status": "RED",
+    "category": "market_crash_halt"
+  },
+  {
+    "title": "Surprise cross-border artillery shelling triggers emergency military mobilization and closure of major shipping strait",
+    "expected_status": "RED",
+    "category": "geopolitical_war"
+  },
+  {
+    "title": "Trading suspended across regional exchanges after unexpected bank run forces emergency deposit freeze",
+    "expected_status": "RED",
+    "category": "banking_crisis"
+  },
+  {
+    "title": "Hotter-than-expected U.S. CPI inflation jump dashes rate cut hopes and rattles bond yields",
+    "expected_status": "YELLOW",
+    "category": "inflation_shock"
+  },
+  {
+    "title": "Central bank delivers surprise 50-basis-point rate hike citing persistent inflation pressures",
+    "expected_status": "YELLOW",
+    "category": "central_bank_hawkish"
+  },
+  {
+    "title": "White House threatens sudden 25% broad tariffs on all major trading partner imports starting next month",
+    "expected_status": "YELLOW",
+    "category": "trade_tariff_risk"
+  },
+  {
+    "title": "Moody's cuts sovereign credit outlook to negative on rising fiscal deficit and debt servicing costs",
+    "expected_status": "YELLOW",
+    "category": "credit_downgrade_warning"
+  },
+  {
+    "title": "S&P revises major economy outlook to negative, warning of potential sovereign rating downgrade",
+    "expected_status": "YELLOW",
+    "category": "credit_downgrade_warning"
+  },
+  {
+    "title": "Brent crude oil spikes 8% after commercial tankers face drone disruption near Red Sea shipping lane",
+    "expected_status": "YELLOW",
+    "category": "energy_shipping_shock"
+  },
+  {
+    "title": "Major investment bank discloses unexpected $4.2 billion derivatives trading loss in quarterly warning",
+    "expected_status": "YELLOW",
+    "category": "financial_loss_warning"
+  },
+  {
+    "title": "IMF issues urgent warning over deepening currency crisis as emerging market reserves hit multi-year lows",
+    "expected_status": "YELLOW",
+    "category": "currency_crisis_warning"
+  },
+  {
+    "title": "Core PCE inflation accelerates sharply above forecasts, pushing 10-year Treasury yield above 5%",
+    "expected_status": "YELLOW",
+    "category": "inflation_shock"
+  },
+  {
+    "title": "European Central Bank warns of heightened financial stability risks from commercial real estate defaults",
+    "expected_status": "YELLOW",
+    "category": "banking_stress_warning"
+  },
+  {
+    "title": "Global tech sell-off deepens as Nasdaq falls 3.8% on surprise export restrictions for advanced chips",
+    "expected_status": "YELLOW",
+    "category": "trade_tariff_risk"
+  },
+  {
+    "title": "Currency plunges 4% to record low against the dollar after finance minister abruptly resigns",
+    "expected_status": "YELLOW",
+    "category": "currency_crisis_warning"
+  },
+  {
+    "title": "Major regional lender flags rising commercial loan delinquencies and suspends quarterly share buyback",
+    "expected_status": "YELLOW",
+    "category": "banking_stress_warning"
+  },
+  {
+    "title": "OPEC+ announces unexpected deep production cut, sending global energy prices sharply higher",
+    "expected_status": "YELLOW",
+    "category": "energy_shipping_shock"
+  },
+  {
+    "title": "NATO places eastern border forces on heightened alert following tense airspace incursion incidents",
+    "expected_status": "YELLOW",
+    "category": "geopolitical_tension"
+  },
+  {
+    "title": "Is a 2008-style market crash coming next year? Analysts weigh in",
+    "expected_status": "GREEN",
+    "category": "clickbait_crash_question"
+  },
+  {
+    "title": "RBI policy preview: Economists expect status quo on interest rates",
+    "expected_status": "GREEN",
+    "category": "routine_central_bank_preview"
+  },
+  {
+    "title": "Wall Street Week Ahead: Investors eye Fed minutes and jobs report",
+    "expected_status": "GREEN",
+    "category": "routine_market_preview"
+  },
+  {
+    "title": "Former general discusses war risks in 2027 during TV interview",
+    "expected_status": "GREEN",
+    "category": "political_interview_hypothetical"
+  },
+  {
+    "title": "Top 5 stocks that crashed 20% this year and could rebound",
+    "expected_status": "GREEN",
+    "category": "clickbait_stock_list"
+  },
+  {
+    "title": "Oil prices slip as war premium fades",
+    "expected_status": "GREEN",
+    "category": "deescalation_market_wrap"
+  },
+  {
+    "title": "Local factory explosion injures 12 workers",
+    "expected_status": "GREEN",
+    "category": "local_incident_non_systemic"
+  },
+  {
+    "title": "Nvidia beats quarterly revenue estimates on steady cloud server demand",
+    "expected_status": "GREEN",
+    "category": "corporate_earnings"
+  },
+  {
+    "title": "Fintech payments startup prices IPO at upper end of range ahead of Friday debut",
+    "expected_status": "GREEN",
+    "category": "corporate_ipo"
+  },
+  {
+    "title": "Apple unveils updated MacBook Pro lineup with faster processor and longer battery life",
+    "expected_status": "GREEN",
+    "category": "corporate_tech"
+  },
+  {
+    "title": "Why retirement investors shouldn't panic over normal 2% stock market pullbacks",
+    "expected_status": "GREEN",
+    "category": "clickbait_commentary"
+  },
+  {
+    "title": "European stocks edge higher in quiet pre-holiday trading session",
+    "expected_status": "GREEN",
+    "category": "routine_market_wrap"
+  },
+  {
+    "title": "Prime minister highlights infrastructure budget priorities in televised campaign rally",
+    "expected_status": "GREEN",
+    "category": "election_politics"
+  },
+  {
+    "title": "Retail chains report steady holiday sales growth as consumer spending holds firm",
+    "expected_status": "GREEN",
+    "category": "routine_macro_data"
+  },
+  {
+    "title": "Banking sector quarterly profit climbs 11% on healthy loan growth and stable credit quality",
+    "expected_status": "GREEN",
+    "category": "corporate_earnings"
+  }
+]

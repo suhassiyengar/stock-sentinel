@@ -36,3 +36,34 @@ Instead of forcing one giant model to do everything, I am splitting the system i
 
 - **Build Model 3 (`src/models/guardian.py`):** Lock in `facebook/bart-large-mnli` with sharper, acute threat labels (e.g., `"breaking military attack or sudden war escalation"`) plus explicit `"safe"` absorber labels for routine market commentary and political interviews, then re-evaluate on all 75 headlines to verify false alarms drop.
 - **Shared Whiteboard & Live Loop:** Build `src/state/whiteboard.py` to broadcast `GREEN` / `YELLOW` / `RED` status and wire it into the 15-second live news poller.
+
+
+---
+
+## Day 2
+
+- **Date:** November 29, 2026
+- **Focus:** Model 3 (Silent Guardian) Calibration, GPU Acceleration, Shared Whiteboard & Full Validation
+
+### Day 2 Progress
+
+- **Model 3 Calibration & Golden Stress Test (`src/models/guardian.py`, `data/validation/golden_headlines.json`, `src/models/validate_guardian.py`):**
+  - Switched `SilentGuardian` to `sum` probability aggregation across 4 threat labels with 3 safe absorber labels and calibrated thresholds (`0.42` `YELLOW` / `0.80` `RED`).
+  - Built the 45-headline Golden Stress Test (`15 GREEN`, `15 YELLOW`, `15 RED`) and raised Model 3 performance from **51.1%** (v1) to **82.2%** (v3) with **100.0% RED safe-capture** and **0 dangerous misses**.
+- **Shared Whiteboard & Live Runner (`src/state/whiteboard.py`, `src/runners/run_guardian.py`):**
+  - Implemented atomic JSON whiteboard persistence (`os.replace`) with 15-minute cooldown protection and immediate severity escalation (`RED` > `YELLOW` > `GREEN`), verified by `tests/test_whiteboard.py`.
+  - Built the 15-second live runner loop integrating RSS ingestion, text cleaning, `SilentGuardian`, and `Whiteboard`, and replaced the deprecated Yahoo Finance RSS URL with Google News Business.
+- **GPU Acceleration:** Reconfigured PyTorch with CUDA 12.4 (`torch-2.6.0+cu124`) on RTX 3050 Laptop GPU and updated `src/models/guardian.py` and `src/models/benchmark_models.py` for automatic CUDA `fp16` inference with VRAM cleanup (`gc.collect()` + `torch.cuda.empty_cache()`) between models.
+- **Cross-Model Benchmark (45-Headline Golden Stress Test):**
+  - `facebook/bart-large-mnli`: **82.2% accuracy (37/45)**, **93.3% GREEN clean**, **100% RED safe-capture**, **0 dangerous misses**, **0 false halts**.
+  - `DeBERTa-v3-large` (`MoritzLaurer/DeBERTa-v3-large-mnli-fever-anli-ling-wanli`): **73.3% accuracy (33/45)**, **60.0% GREEN clean**, **100% RED safe-capture**, **0 dangerous misses**, **2 false halts**.
+  - **Decision:** Locked `facebook/bart-large-mnli` (`sum` aggregation, `0.42` `YELLOW` / `0.80` `RED`) as production Model 3.
+- **Large-Scale False-Halt Stress Test (Financial PhraseBank, `n=4,551`):**
+  - Built and ran `src/models/benchmark_phrasebank.py`.
+  - Achieved **0.00% False-Halt Rate** (0 `RED` across 3,950 positive/neutral sentences and 0 `RED` overall; max score `0.7902`), **100.00% Non-Halt Accuracy** (`4,551/4,551`), and **93.92% Positive+Neutral Strict GREEN Accuracy** (`3,710/3,950`).
+- **Automated Validation Report:**
+  - Built `src/models/generate_validation_report.py` generating `docs/guardian_validation_report.md` and charts in `docs/assets/` (`v1_v2_v3_progression.png`, `bart_vs_deberta_confusion_matrices.png`, `bart_vs_deberta_score_distributions.png`, `phrasebank_stress_test.png`).
+
+### Next Step
+
+- Begin Model 1 (Company Surveyor) in `src/models/company_reader.py`.

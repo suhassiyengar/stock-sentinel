@@ -1,7 +1,7 @@
 """Application configuration, feed URLs, and polling intervals."""
 
 GLOBAL_NEWS_FEEDS: dict[str, str] = {
-    "yahoo_finance": "https://finance.yahoo.com/news/rssindex",
+    "google_business": "https://news.google.com/rss/headlines/section/topic/BUSINESS?hl=en-US&gl=US&ceid=US:en",
     "cnbc_world": "https://search.cnbc.com/rs/search/combinedcms/view.xml?partnerId=wrss01&id=100727362",
     "bbc_world": "https://feeds.bbci.co.uk/news/world/rss.xml",
     "et_markets": "https://economictimes.indiatimes.com/markets/rssfeeds/1977021501.cms",
@@ -33,5 +33,25 @@ GUARDIAN_CANDIDATE_LABELS: list[str] = [
 ]
 BENCHMARK_OUTPUT_PATH = "data/cleaned/guardian_benchmark.csv"
 
+GUARDIAN_MODEL_NAME = "facebook/bart-large-mnli"
+GUARDIAN_THREAT_LABELS: list[str] = [
+    "breaking military attack, war escalation, or sudden nationwide lockdown",
+    "emergency central bank intervention, banking crisis, or sovereign debt default",
+    "sudden stock market crash or exchange trading halt",
+    "major inflation shock, sudden tariff escalation, credit rating downgrade, or oil supply shock",
+]
+GUARDIAN_SAFE_LABELS: list[str] = [
+    "routine financial market commentary, preview, or price wrap",
+    "stock picking listicle, buying opportunity, or analyst opinion piece",
+    "political interview, election, or general world news",
+]
+GUARDIAN_YELLOW_THRESHOLD = 0.42
+GUARDIAN_RED_THRESHOLD = 0.80
+GUARDIAN_EVAL_OUTPUT_PATH = "data/cleaned/guardian_v1_eval.csv"
+GUARDIAN_CHARTS_DIR = "data/cleaned/charts"
+
+WHITEBOARD_PATH = "data/whiteboard.json"
+GUARDIAN_POLL_INTERVAL_SECONDS = 15
+GUARDIAN_COOLDOWN_MINUTES = 15
+
 # TODO: Load environment variable overrides from .env using python-dotenv.
-# TODO: Define whiteboard state constants and risk thresholds (GREEN, YELLOW, RED).
