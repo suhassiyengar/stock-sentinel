@@ -54,4 +54,18 @@ WHITEBOARD_PATH = "data/whiteboard.json"
 GUARDIAN_POLL_INTERVAL_SECONDS = 15
 GUARDIAN_COOLDOWN_MINUTES = 15
 
+SURVEYOR_WATCHLIST: dict[str, dict[str, str]] = {
+    "WIPRO.NS": {"name": "Wipro", "sector": "IT"},
+    "KOTAKBANK.NS": {"name": "Kotak Mahindra Bank", "sector": "Banking"},
+    "KALYANKJIL.NS": {"name": "Kalyan Jewellers", "sector": "Consumer Retail"},
+    "RELIANCE.NS": {"name": "Reliance Industries", "sector": "Energy"},
+    "SUNPHARMA.NS": {"name": "Sun Pharma", "sector": "Healthcare"},
+    "M&M.NS": {"name": "Mahindra & Mahindra", "sector": "Automobile"},
+    "ITC.NS": {"name": "ITC", "sector": "Consumer Staples"},
+    "LT.NS": {"name": "Larsen & Toubro", "sector": "Industrials"},
+    "HAL.NS": {"name": "Hindustan Aeronautics", "sector": "Aerospace & Defense"},
+    "BAJFINANCE.NS": {"name": "Bajaj Finance", "sector": "Financial Services"},
+}
+COMPANY_DATA_DIR = "data/raw/companies"
+
 # TODO: Load environment variable overrides from .env using python-dotenv.
