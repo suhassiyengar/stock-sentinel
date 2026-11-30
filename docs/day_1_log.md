@@ -67,3 +67,31 @@ Instead of forcing one giant model to do everything, I am splitting the system i
 ### Next Step
 
 - Begin Model 1 (Company Surveyor) in `src/models/company_reader.py`.
+
+
+---
+
+## Day 3
+
+- **Date:** November 30, 2026
+- **Focus:** Model 1 (Company Surveyor) ML Benchmarking, Nifty 50 Regime Features & Production Integration
+
+### Day 3 Progress
+
+- **Benchmarking Infrastructure (`src/models/benchmark_surveyor_ml.py`):**
+  - Added `--max-train-rows 500` rolling training window cap to eliminate $O(n^3)$ slowdowns and drop stale market regimes.
+  - Added per-ticker runtime progress prints and timestamped PNG chart archiving (`docs/assets/surveyor_ml_benchmark_<timestamp>.png` + `_latest.png`).
+- **5-Year Walk-Forward ML Benchmarking (897 OOS Days, Hysteresis 55/45):**
+  - Benchmarked 8+ classifiers and ensembles (`GPC_RBF`, `GaussianNB`, `LogisticReg`, `LogReg_C01`, `RandomForest`, `HistGB`, `SVM_RBF`, `ExtraTrees`, `GPC_RF_Ensemble`, `GPC_LR_Ensemble`, `LogReg_HistGB_Ensemble`).
+  - Identified a model-swapping ceiling (~0.69 Sharpe) on stock-only technicals.
+- **Nifty 50 (`^NSEI`) Regime Feature Upgrade & Multi-Sector Stress Test:**
+  - Added 6 leak-free macro/relative features (`nifty_ret_20d`, `nifty_dist_sma50`, `nifty_dist_sma200`, `nifty_vol_20d`, `rel_strength_20d`, `rel_strength_60d`).
+  - Stress-tested across 9 NSE sectors (`WIPRO.NS`, `KOTAKBANK.NS`, `KALYANKJIL.NS`, `RELIANCE.NS`, `SUNPHARMA.NS`, `ITC.NS`, `LT.NS`, `HAL.NS`, `BAJFINANCE.NS`).
+  - **`SVM_RBF` (`C=0.5`)** won decisively: **+99.52% Mean Return**, **0.72 Mean Sharpe**, **-25.46% Mean MaxDD** (tightest drawdown of all models), beating Buy & Hold's Sharpe on 5/9 stocks (`WIPRO.NS`, `KOTAKBANK.NS`, `KALYANKJIL.NS`, `RELIANCE.NS`, `SUNPHARMA.NS`).
+- **Production Integration (`src/models/surveyor.py` & `config/settings.py`):**
+  - Locked `SVM_RBF` (`C=0.5`) + Nifty 50 regime features + 55/45 hysteresis + 500-day rolling window into Model 1 (`surveyor.py`).
+  - Expanded default NSE watchlist to 10 diversified stocks (replacing `TATAMOTORS.NS` with `M&M.NS`).
+
+### Next Step
+
+- Ingest 5-year historical data across the 10-stock NSE watchlist (`src/ingestion/company_data.py`), validate live Model 1 outputs (`src/models/surveyor.py`), and begin Model 2 (The Predictor).
