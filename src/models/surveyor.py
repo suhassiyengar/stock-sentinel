@@ -1,11 +1,16 @@
-"""Model 1 (Company Surveyor): SVM_RBF + Nifty 50 technicals, fundamentals, and FinBERT scoring."""
+"""Model 1 (Company Surveyor): SVM_RBF + Nifty 50 engine, sizing, and replay validation."""
 
 from __future__ import annotations
 
 import argparse
 import json
+import math
 import sys
+import urllib.parse
+import urllib.request
+import xml.etree.ElementTree as ET
 from datetime import datetime, timedelta, timezone
+from email.utils import parsedate_to_datetime
 from pathlib import Path
 from typing import Any
 
@@ -40,6 +45,16 @@ MAX_TRAIN_ROWS = 500
 MIN_TRAIN_ROWS = 20
 BULL_THRESHOLD = 55.0
 BEAR_THRESHOLD = 45.0
+MAX_STOCK_WEIGHT = 0.25
+MIN_FULL_ALLOCATION_STOCKS = 4
+BEAR_REGIME_CAPITAL_CAP = 0.50
+TRANSACTION_COST_RATE = 0.002
+HISTORICAL_NEWS_MAX_ITEMS = 10
+HISTORICAL_NEWS_USER_AGENT = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+    "AppleWebKit/537.36 (KHTML, like Gecko) "
+    "Chrome/131.0.0.0 Safari/537.36"
+)
 
 ML_FEATURE_COLUMNS: list[str] = [
     "close_to_sma20",
@@ -88,11 +103,74 @@ def _load_raw_ohlcv(ticker: str) -> pd.DataFrame:
     return raw_df if not raw_df.empty else pd.DataFrame()
 
 
-def _fetch_nifty_features(
+def _fetch_historical_news(
+    company_or_ticker: str,
+    decision_date: pd.Timestamp,
+    max_items: int = HISTORICAL_NEWS_MAX_ITEMS,
+) -> pd.DataFrame:
+    """Fetch date-bounded Google News RSS headlines strictly at or before decision_date."""
+    decision_day = decision_date.date()
+    after_str = (decision_day - timedelta(days=7)).strftime("%Y-%m-%d")
+    before_str = (decision_day + timedelta(days=1)).strftime("%Y-%m-%d")
+    encoded_term = urllib.parse.quote_plus(company_or_ticker)
+    rss_url = (
+        f"https://news.google.com/rss/search?q={encoded_term}"
+        f"+after:{after_str}+before:{before_str}&hl=en-IN&gl=IN&ceid=IN:en"
+    )
+
+    try:
+        req = urllib.request.Request(
+            rss_url,
+            headers={"User-Agent": HISTORICAL_NEWS_USER_AGENT},
+        )
+        with urllib.request.urlopen(
+            req, timeout=settings.REQUEST_TIMEOUT_SECONDS
+        ) as resp:
+            xml_bytes = resp.read()
+        root = ET.fromstring(xml_bytes)
+    except Exception:
+        return pd.DataFrame(columns=["title", "published"])
+
+    candidates: list[tuple[datetime, str]] = []
+    seen_titles: set[str] = set()
+
+    for item in root.findall(".//item"):
+        raw_title = (item.findtext("title") or "").strip()
+        raw_pub_date = (item.findtext("pubDate") or "").strip()
+        if not raw_title or not raw_pub_date:
+            continue
+        try:
+            pub_dt = parsedate_to_datetime(raw_pub_date)
+        except (TypeError, ValueError):
+            continue
+        if pub_dt is None or pub_dt.date() > decision_day:
+            continue
+
+        sort_dt = (
+            pub_dt.astimezone(timezone.utc)
+            if pub_dt.tzinfo is not None
+            else pub_dt.replace(tzinfo=timezone.utc)
+        )
+        clean_title = " ".join(raw_title.split())
+        dedup_key = clean_title.lower()
+        if not clean_title or dedup_key in seen_titles:
+            continue
+        seen_titles.add(dedup_key)
+        candidates.append((sort_dt, clean_title))
+
+    candidates.sort(key=lambda pair: pair[0], reverse=True)
+    rows = [
+        {"title": title, "published": dt.isoformat()}
+        for dt, title in candidates[:max_items]
+    ]
+    return pd.DataFrame(rows)
+
+
+def _fetch_nifty_raw(
     earliest_date: pd.Timestamp,
     latest_date: pd.Timestamp,
 ) -> pd.DataFrame:
-    """Fetch ^NSEI OHLCV once with warmup buffer and compute causal macro features."""
+    """Fetch ^NSEI daily OHLCV DataFrame once covering earliest_date with warmup buffer."""
     buffer_start = earliest_date - timedelta(days=NIFTY_WARMUP_CALENDAR_DAYS)
     fetch_end = latest_date + timedelta(days=3)
 
@@ -127,7 +205,16 @@ def _fetch_nifty_features(
     nifty_raw = nifty_raw.copy()
     nifty_raw.index = _normalize_date_index(nifty_raw.index)
     nifty_raw = nifty_raw[~nifty_raw.index.duplicated(keep="last")].sort_index()
+    nifty_raw = nifty_raw.loc[nifty_raw.index <= latest_date]
+    if nifty_raw.empty:
+        raise RuntimeError(
+            f"No {NIFTY_TICKER} rows found on or before {latest_date.strftime('%Y-%m-%d')}."
+        )
+    return nifty_raw
 
+
+def _compute_nifty_features(nifty_raw: pd.DataFrame) -> pd.DataFrame:
+    """Compute causal Nifty 50 close, SMAs, return, distance, and volatility features."""
     nifty_close = (
         pd.to_numeric(nifty_raw["Close"], errors="coerce").dropna().astype(float)
     )
@@ -144,6 +231,9 @@ def _fetch_nifty_features(
 
     return pd.DataFrame(
         {
+            "nifty_close": nifty_close,
+            "nifty_sma50": nifty_sma50,
+            "nifty_sma200": nifty_sma200,
             "nifty_ret_20d": nifty_close.pct_change(20),
             "nifty_ret_60d": nifty_close.pct_change(60),
             "nifty_dist_sma50": (nifty_close / nifty_sma50) - 1.0,
@@ -152,6 +242,15 @@ def _fetch_nifty_features(
         },
         index=nifty_close.index,
     )
+
+
+def _fetch_nifty_features(
+    earliest_date: pd.Timestamp,
+    latest_date: pd.Timestamp,
+) -> pd.DataFrame:
+    """Fetch ^NSEI OHLCV once with warmup buffer and compute causal macro features."""
+    nifty_raw = _fetch_nifty_raw(earliest_date, latest_date)
+    return _compute_nifty_features(nifty_raw)
 
 
 def _enrich_technical_features(
@@ -177,8 +276,9 @@ def _enrich_technical_features(
     feat_df["sma50_to_sma200"] = (sma_50 / sma_200) - 1.0
 
     stock_dates = _normalize_date_index(feat_df.index)
-    union_idx = nifty_features.index.union(stock_dates.unique()).sort_values()
-    aligned_nifty = nifty_features.reindex(union_idx).ffill().reindex(stock_dates)
+    scoped_nifty = nifty_features.loc[nifty_features.index <= stock_dates.max()]
+    union_idx = scoped_nifty.index.union(stock_dates.unique()).sort_values()
+    aligned_nifty = scoped_nifty.reindex(union_idx).ffill().reindex(stock_dates)
 
     stock_ret_60d = close.pct_change(60)
     feat_df["nifty_ret_20d"] = aligned_nifty["nifty_ret_20d"].to_numpy()
@@ -283,6 +383,167 @@ def _score_technicals_svm(features_df: pd.DataFrame) -> dict[str, Any]:
         "technical_score": technical_score,
         "technical_regime": technical_regime,
         "indicators": indicators,
+    }
+
+
+def _compute_annualized_vol_20d(ohlcv_df: pd.DataFrame) -> float | None:
+    """Compute trailing 20-day annualized volatility up to the last row of ohlcv_df."""
+    if ohlcv_df is None or len(ohlcv_df) < 3 or "Close" not in ohlcv_df.columns:
+        return None
+    close = pd.to_numeric(ohlcv_df["Close"], errors="coerce").dropna().astype(float)
+    daily_ret = close.pct_change().dropna().iloc[-20:]
+    if len(daily_ret) < 2:
+        return None
+    vol = float(daily_ret.std(ddof=1) * np.sqrt(252.0))
+    if not np.isfinite(vol) or vol <= 0.0:
+        return None
+    return vol
+
+
+def _compute_nifty_capital_cap(
+    nifty_features: pd.DataFrame | None,
+    decision_date: pd.Timestamp | None,
+) -> tuple[float, str]:
+    """Return deployable capital fraction (0.50 or 1.00) from ^NSEI vs 200-SMA."""
+    if nifty_features is None or nifty_features.empty or decision_date is None:
+        return 1.0, "N/A (100% cap)"
+
+    eligible = nifty_features.loc[:decision_date]
+    if eligible.empty:
+        return 1.0, "N/A (100% cap)"
+
+    latest_row = eligible.iloc[-1]
+    nifty_close = _to_clean_float(latest_row.get("nifty_close"))
+    nifty_sma200 = _to_clean_float(latest_row.get("nifty_sma200"))
+    if nifty_close is None or nifty_sma200 is None:
+        return 1.0, "WARMUP (100% cap)"
+
+    if nifty_close < nifty_sma200:
+        return (
+            BEAR_REGIME_CAPITAL_CAP,
+            f"BEAR (^NSEI {nifty_close:,.2f} < 200-SMA {nifty_sma200:,.2f} -> 50% cap)",
+        )
+    return (
+        1.0,
+        f"BULL (^NSEI {nifty_close:,.2f} >= 200-SMA {nifty_sma200:,.2f} -> 100% cap)",
+    )
+
+
+def _compute_inverse_vol_weights(vols: dict[str, float]) -> dict[str, float]:
+    """Assign normalized inverse-volatility weights capped at 25% per stock."""
+    if not vols:
+        return {}
+    inv_vols = {ticker: 1.0 / vol for ticker, vol in vols.items() if vol > 0.0}
+    total_inv = sum(inv_vols.values())
+    if total_inv <= 0.0:
+        return {}
+
+    raw_norm = {ticker: val / total_inv for ticker, val in inv_vols.items()}
+    if len(raw_norm) < MIN_FULL_ALLOCATION_STOCKS:
+        return {
+            ticker: min(weight, MAX_STOCK_WEIGHT)
+            for ticker, weight in raw_norm.items()
+        }
+
+    weights = dict(raw_norm)
+    capped: set[str] = set()
+    while True:
+        over_cap = [
+            ticker
+            for ticker in weights
+            if ticker not in capped and weights[ticker] > MAX_STOCK_WEIGHT + 1e-12
+        ]
+        if not over_cap:
+            break
+        for ticker in over_cap:
+            weights[ticker] = MAX_STOCK_WEIGHT
+            capped.add(ticker)
+        uncapped = [ticker for ticker in weights if ticker not in capped]
+        if not uncapped:
+            break
+        remaining_budget = max(0.0, 1.0 - len(capped) * MAX_STOCK_WEIGHT)
+        uncapped_raw_sum = sum(raw_norm[ticker] for ticker in uncapped)
+        if uncapped_raw_sum <= 0.0:
+            break
+        for ticker in uncapped:
+            weights[ticker] = (raw_norm[ticker] / uncapped_raw_sum) * remaining_budget
+    return weights
+
+
+def build_portfolio_allocation(
+    results: list[dict[str, Any]],
+    decision_ohlcv_by_ticker: dict[str, pd.DataFrame],
+    nifty_features: pd.DataFrame | None,
+    decision_date: pd.Timestamp | None,
+    capital: float,
+    validation_mode: bool,
+) -> dict[str, Any]:
+    """Compute inverse-volatility equity sizing with Nifty 200-SMA regime cap."""
+    cap_factor, regime_status = _compute_nifty_capital_cap(
+        nifty_features=nifty_features,
+        decision_date=decision_date,
+    )
+    deployable_capital = capital * cap_factor
+
+    vols_by_ticker: dict[str, float] = {}
+    entry_closes: dict[str, float] = {}
+    ordered_tickers: list[str] = []
+
+    for row in results:
+        qualifies = (
+            row.get("technical_regime") == "BULL"
+            if validation_mode
+            else row.get("signal") == "BULLISH"
+        )
+        if not qualifies:
+            continue
+        ticker = str(row["ticker"])
+        ohlcv_df = decision_ohlcv_by_ticker.get(ticker)
+        if ohlcv_df is None or ohlcv_df.empty:
+            continue
+        close_series = pd.to_numeric(ohlcv_df["Close"], errors="coerce").dropna()
+        if close_series.empty:
+            continue
+        entry_close = float(close_series.iloc[-1])
+        vol_20d = _compute_annualized_vol_20d(ohlcv_df)
+        if entry_close <= 0.0 or vol_20d is None:
+            continue
+        ordered_tickers.append(ticker)
+        entry_closes[ticker] = entry_close
+        vols_by_ticker[ticker] = vol_20d
+
+    weights = _compute_inverse_vol_weights(vols_by_ticker)
+    allocation_rows: list[dict[str, Any]] = []
+    for ticker in ordered_tickers:
+        entry_close = entry_closes[ticker]
+        vol_20d = vols_by_ticker[ticker]
+        weight = weights.get(ticker, 0.0)
+        target_rupees = deployable_capital * weight
+        shares = int(math.floor(target_rupees / entry_close))
+        deployed_rupees = shares * entry_close
+        allocation_rows.append(
+            {
+                "ticker": ticker,
+                "entry_close": entry_close,
+                "vol_20d": vol_20d,
+                "weight_pct": weight * 100.0,
+                "target_rupees": target_rupees,
+                "shares": shares,
+                "deployed_rupees": deployed_rupees,
+            }
+        )
+
+    total_deployed = sum(item["deployed_rupees"] for item in allocation_rows)
+    cash_held = capital - total_deployed
+    return {
+        "starting_capital": capital,
+        "cap_factor": cap_factor,
+        "regime_status": regime_status,
+        "deployable_capital": deployable_capital,
+        "total_deployed": total_deployed,
+        "cash_held": cash_held,
+        "filter_label": "Regime == BULL" if validation_mode else "Signal == BULLISH",
+        "rows": allocation_rows,
     }
 
 
@@ -416,8 +677,11 @@ class CompanySurveyor:
         self,
         ticker: str,
         ohlcv_df: pd.DataFrame | None = None,
+        save_features: bool = True,
+        decision_date: pd.Timestamp | None = None,
+        replay_mode: bool = False,
     ) -> dict[str, Any]:
-        """Load raw company inputs, save enriched features, and return combined signal."""
+        """Load raw or point-in-time inputs, compute features, and return combined signal."""
         normalized_ticker = ticker.strip().upper()
         raw_dir = Path(settings.COMPANY_DATA_DIR)
         cleaned_companies_dir = Path(settings.CLEANED_DATA_DIR) / "companies"
@@ -433,19 +697,41 @@ class CompanySurveyor:
             features_df = _enrich_technical_features(ohlcv_df, nifty_features)
 
         features_path = cleaned_companies_dir / f"{normalized_ticker}_features.csv"
-        features_df.to_csv(features_path)
+        if save_features:
+            features_df.to_csv(features_path)
 
+        watchlist_info = settings.SURVEYOR_WATCHLIST.get(normalized_ticker, {})
         fundamentals_path = raw_dir / f"{normalized_ticker}_fundamentals.json"
-        if fundamentals_path.exists():
+        if replay_mode:
+            fundamentals = {}
+        elif fundamentals_path.exists():
             fundamentals = json.loads(fundamentals_path.read_text(encoding="utf-8"))
         else:
             fundamentals = {}
 
-        news_path = raw_dir / f"{normalized_ticker}_news.csv"
-        if news_path.exists() and news_path.stat().st_size > 0:
-            news_df = pd.read_csv(news_path)
+        company_name = (
+            watchlist_info.get("name")
+            or fundamentals.get("longName")
+            or normalized_ticker
+        )
+        sector = (
+            fundamentals.get("sector")
+            or watchlist_info.get("sector")
+            or "Unknown"
+        )
+
+        if replay_mode:
+            if decision_date is not None:
+                news_query = watchlist_info.get("name") or normalized_ticker.split(".")[0]
+                news_df = _fetch_historical_news(str(news_query), decision_date)
+            else:
+                news_df = pd.DataFrame()
         else:
-            news_df = pd.DataFrame()
+            news_path = raw_dir / f"{normalized_ticker}_news.csv"
+            if news_path.exists() and news_path.stat().st_size > 0:
+                news_df = pd.read_csv(news_path)
+            else:
+                news_df = pd.DataFrame()
 
         tech_result = _score_technicals_svm(features_df)
         fund_result = score_fundamentals(fundamentals)
@@ -463,18 +749,6 @@ class CompanySurveyor:
             2,
         )
         signal = _assign_signal(surveyor_score)
-
-        watchlist_info = settings.SURVEYOR_WATCHLIST.get(normalized_ticker, {})
-        company_name = (
-            watchlist_info.get("name")
-            or fundamentals.get("longName")
-            or normalized_ticker
-        )
-        sector = (
-            fundamentals.get("sector")
-            or watchlist_info.get("sector")
-            or "Unknown"
-        )
 
         indicators = tech_result["indicators"]
         return {
@@ -528,8 +802,260 @@ def print_signals_table(results: list[dict[str, Any]], output_path: Path) -> Non
         )
 
 
+def print_allocation_table(allocation: dict[str, Any]) -> None:
+    """Print inverse-volatility portfolio allocation table and cash summary."""
+    print("\n=== Portfolio Allocation (Inverse-Volatility Sizing) ===")
+    print(f"Filter Rule         : {allocation['filter_label']}")
+    print(f"Nifty Regime Cap    : {allocation['regime_status']}")
+    print(
+        f"Deployable Capital  : Rs {allocation['deployable_capital']:,.2f} "
+        f"(of Rs {allocation['starting_capital']:,.2f})"
+    )
+
+    rows = allocation["rows"]
+    if not rows:
+        print(
+            f"\nNo qualifying tickers found. Holding 100% cash "
+            f"(Rs {allocation['cash_held']:,.2f})."
+        )
+        return
+
+    print()
+    header = (
+        f"{'Ticker':<14} | {'Entry Close':>11} | {'Vol(20d)':>8} | "
+        f"{'Weight%':>7} | {'Target ₹':>12} | {'Shares':>6} | {'Deployed ₹':>12}"
+    )
+    print(header)
+    print("-" * len(header))
+    for item in rows:
+        print(
+            f"{item['ticker']:<14} | "
+            f"{item['entry_close']:>11,.2f} | "
+            f"{item['vol_20d'] * 100.0:>7.1f}% | "
+            f"{item['weight_pct']:>6.2f}% | "
+            f"{item['target_rupees']:>12,.2f} | "
+            f"{item['shares']:>6d} | "
+            f"{item['deployed_rupees']:>12,.2f}"
+        )
+    print("-" * len(header))
+    print(
+        f"Total Deployed: Rs {allocation['total_deployed']:,.2f}  |  "
+        f"Remaining Cash: Rs {allocation['cash_held']:,.2f}"
+    )
+
+
+def print_validation_summary(
+    allocation: dict[str, Any],
+    full_ohlcv_by_ticker: dict[str, pd.DataFrame],
+    full_nifty_raw: pd.DataFrame | None,
+    decision_date: pd.Timestamp,
+    validation_date: pd.Timestamp,
+) -> None:
+    """Print mark-to-market validation table and portfolio summary vs Nifty 50."""
+    print("\n=== Point-in-Time Replay Validation ===")
+    val_rows: list[dict[str, Any]] = []
+    gross_pnl = 0.0
+
+    for item in allocation["rows"]:
+        ticker = item["ticker"]
+        full_df = full_ohlcv_by_ticker.get(ticker)
+        if full_df is None or full_df.empty:
+            continue
+        latest_series = pd.to_numeric(full_df["Close"], errors="coerce").dropna()
+        if latest_series.empty:
+            continue
+        latest_close = float(latest_series.iloc[-1])
+        entry_close = float(item["entry_close"])
+        shares = int(item["shares"])
+        pnl_rupees = shares * (latest_close - entry_close)
+        ret_pct = ((latest_close / entry_close) - 1.0) * 100.0
+        gross_pnl += pnl_rupees
+        val_rows.append(
+            {
+                "ticker": ticker,
+                "shares": shares,
+                "entry_close": entry_close,
+                "latest_close": latest_close,
+                "pnl_rupees": pnl_rupees,
+                "return_pct": ret_pct,
+            }
+        )
+
+    if val_rows:
+        header = (
+            f"{'Ticker':<14} | {'Shares':>6} | {'Entry ₹':>11} | "
+            f"{'Latest ₹':>11} | {'P&L ₹':>12} | {'Return%':>8}"
+        )
+        print(header)
+        print("-" * len(header))
+        for row in val_rows:
+            print(
+                f"{row['ticker']:<14} | "
+                f"{row['shares']:>6d} | "
+                f"{row['entry_close']:>11,.2f} | "
+                f"{row['latest_close']:>11,.2f} | "
+                f"{row['pnl_rupees']:>+12,.2f} | "
+                f"{row['return_pct']:>+7.2f}%"
+            )
+    else:
+        print("No allocated stock positions during replay window.")
+
+    starting_capital = float(allocation["starting_capital"])
+    deployed_capital = float(allocation["total_deployed"])
+    cash_held = float(allocation["cash_held"])
+    tx_cost = deployed_capital * TRANSACTION_COST_RATE
+    net_pnl = gross_pnl - tx_cost
+    gross_pnl_pct = (gross_pnl / starting_capital) * 100.0 if starting_capital > 0.0 else 0.0
+    net_pnl_pct = (net_pnl / starting_capital) * 100.0 if starting_capital > 0.0 else 0.0
+
+    nifty_ret_pct: float | None = None
+    if full_nifty_raw is not None and not full_nifty_raw.empty:
+        nifty_close = pd.to_numeric(full_nifty_raw["Close"], errors="coerce").dropna()
+        entry_slice = nifty_close.loc[:decision_date]
+        exit_slice = nifty_close.loc[:validation_date]
+        if not entry_slice.empty and not exit_slice.empty:
+            nifty_entry = float(entry_slice.iloc[-1])
+            nifty_exit = float(exit_slice.iloc[-1])
+            if nifty_entry > 0.0:
+                nifty_ret_pct = ((nifty_exit / nifty_entry) - 1.0) * 100.0
+
+    print("\n=== Portfolio Validation Summary ===")
+    print(f"Decision Date             : {decision_date.strftime('%Y-%m-%d')}")
+    print(f"Validation Date           : {validation_date.strftime('%Y-%m-%d')}")
+    print(f"Starting Capital          : Rs {starting_capital:,.2f}")
+    print(f"Deployed Capital          : Rs {deployed_capital:,.2f}")
+    print(f"Cash Held                 : Rs {cash_held:,.2f}")
+    print(f"Gross P&L                 : Rs {gross_pnl:+,.2f} ({gross_pnl_pct:+.2f}%)")
+    print(f"Estimated Tx Cost (0.20%) : Rs {tx_cost:,.2f}")
+    print(f"Net P&L                   : Rs {net_pnl:+,.2f} ({net_pnl_pct:+.2f}%)")
+    if nifty_ret_pct is not None:
+        alpha_pct = net_pnl_pct - nifty_ret_pct
+        print(
+            f"Nifty 50 Benchmark Return : {nifty_ret_pct:+.2f}% "
+            f"(Alpha: {alpha_pct:+.2f}%)"
+        )
+    else:
+        print("Nifty 50 Benchmark Return : N/A")
+
+
+def print_directional_accuracy_scorecard(
+    results: list[dict[str, Any]],
+    decision_ohlcv_by_ticker: dict[str, pd.DataFrame],
+    full_ohlcv_by_ticker: dict[str, pd.DataFrame],
+) -> None:
+    """Print directional hit-rate audit table and BULL/BEAR spread across all tickers."""
+    scorecard_rows: list[dict[str, Any]] = []
+    for row in results:
+        ticker = str(row["ticker"])
+        regime = str(row.get("technical_regime", "BEAR"))
+        dec_df = decision_ohlcv_by_ticker.get(ticker)
+        full_df = full_ohlcv_by_ticker.get(ticker)
+        if dec_df is None or dec_df.empty or full_df is None or full_df.empty:
+            continue
+
+        entry_series = pd.to_numeric(dec_df["Close"], errors="coerce").dropna()
+        latest_series = pd.to_numeric(full_df["Close"], errors="coerce").dropna()
+        if entry_series.empty or latest_series.empty:
+            continue
+
+        entry_close = float(entry_series.iloc[-1])
+        latest_close = float(latest_series.iloc[-1])
+        if entry_close <= 0.0:
+            continue
+
+        actual_pct = ((latest_close / entry_close) - 1.0) * 100.0
+        is_hit = (regime == "BULL" and actual_pct > 0.0) or (
+            regime == "BEAR" and actual_pct <= 0.0
+        )
+        scorecard_rows.append(
+            {
+                "ticker": ticker,
+                "regime": regime,
+                "entry_close": entry_close,
+                "latest_close": latest_close,
+                "actual_pct": actual_pct,
+                "hit": "YES" if is_hit else "NO",
+                "is_hit": is_hit,
+            }
+        )
+
+    print("\n=== Directional Accuracy Scorecard (All Tickers) ===")
+    if not scorecard_rows:
+        print("No tickers available for directional scorecard.")
+        return
+
+    header = (
+        f"{'Ticker':<14} | {'Regime':<6} | {'Entry ₹':>11} | "
+        f"{'Latest ₹':>11} | {'Actual%':>8} | {'Hit':<3}"
+    )
+    print(header)
+    print("-" * len(header))
+    for item in scorecard_rows:
+        print(
+            f"{item['ticker']:<14} | "
+            f"{item['regime']:<6} | "
+            f"{item['entry_close']:>11,.2f} | "
+            f"{item['latest_close']:>11,.2f} | "
+            f"{item['actual_pct']:>+7.2f}% | "
+            f"{item['hit']:<3}"
+        )
+
+    bull_rows = [r for r in scorecard_rows if r["regime"] == "BULL"]
+    bear_rows = [r for r in scorecard_rows if r["regime"] == "BEAR"]
+
+    total = len(scorecard_rows)
+    hits = sum(1 for r in scorecard_rows if r["is_hit"])
+    bull_total = len(bull_rows)
+    bull_hits = sum(1 for r in bull_rows if r["is_hit"])
+    bear_total = len(bear_rows)
+    bear_hits = sum(1 for r in bear_rows if r["is_hit"])
+
+    mean_bull_ret = (
+        float(np.mean([r["actual_pct"] for r in bull_rows])) if bull_rows else None
+    )
+    mean_bear_ret = (
+        float(np.mean([r["actual_pct"] for r in bear_rows])) if bear_rows else None
+    )
+    spread = (
+        mean_bull_ret - mean_bear_ret
+        if mean_bull_ret is not None and mean_bear_ret is not None
+        else None
+    )
+
+    overall_str = (
+        f"{hits} / {total} ({(hits / total) * 100.0:.1f}%)"
+        if total > 0
+        else "0 / 0 (N/A)"
+    )
+    bull_win_str = (
+        f"{bull_hits} / {bull_total} ({(bull_hits / bull_total) * 100.0:.1f}%)"
+        if bull_total > 0
+        else "0 / 0 (N/A)"
+    )
+    bear_avoid_str = (
+        f"{bear_hits} / {bear_total} ({(bear_hits / bear_total) * 100.0:.1f}%)"
+        if bear_total > 0
+        else "0 / 0 (N/A)"
+    )
+    bull_mean_str = f"{mean_bull_ret:+.2f}%" if mean_bull_ret is not None else "N/A"
+    bear_mean_str = f"{mean_bear_ret:+.2f}%" if mean_bear_ret is not None else "N/A"
+    spread_str = f"{spread:+.2f}%" if spread is not None else "N/A"
+
+    print("\n=== Directional Accuracy Summary ===")
+    print(f"Overall Directional Accuracy : {overall_str}")
+    print(
+        f"BULL Win Rate                : {bull_win_str}  |  "
+        f"Mean BULL Return: {bull_mean_str}"
+    )
+    print(
+        f"BEAR Avoidance Rate          : {bear_avoid_str}  |  "
+        f"Mean BEAR Return: {bear_mean_str}"
+    )
+    print(f"BULL - BEAR Spread           : {spread_str}")
+
+
 def main() -> None:
-    """Evaluate all configured or CLI-specified tickers and save surveyor_signals.json."""
+    """Evaluate tickers, size portfolio when requested, and optionally replay-validate."""
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(errors="replace")
 
@@ -542,7 +1068,24 @@ def main() -> None:
         default=None,
         help="Optional space-separated tickers (defaults to SURVEYOR_WATCHLIST keys).",
     )
+    parser.add_argument(
+        "--capital",
+        type=float,
+        default=0.0,
+        help="Portfolio starting capital in INR (if > 0, prints allocation sizing).",
+    )
+    parser.add_argument(
+        "--validate-days-ago",
+        type=int,
+        default=0,
+        help="Point-in-time replay N trading days prior to latest trading date.",
+    )
     args = parser.parse_args()
+
+    if args.capital < 0.0:
+        parser.error("--capital cannot be negative.")
+    if args.validate_days_ago < 0:
+        parser.error("--validate-days-ago cannot be negative.")
 
     tickers = (
         [t.strip().upper() for t in args.tickers if t.strip()]
@@ -550,33 +1093,80 @@ def main() -> None:
         else list(settings.SURVEYOR_WATCHLIST.keys())
     )
 
-    raw_ohlcv_by_ticker: dict[str, pd.DataFrame] = {}
-    min_dates: list[pd.Timestamp] = []
-    max_dates: list[pd.Timestamp] = []
+    full_ohlcv_by_ticker: dict[str, pd.DataFrame] = {}
+    decision_ohlcv_by_ticker: dict[str, pd.DataFrame] = {}
+    full_min_dates: list[pd.Timestamp] = []
+    full_max_dates: list[pd.Timestamp] = []
+    decision_dates: list[pd.Timestamp] = []
 
+    validate_days = args.validate_days_ago
     for ticker in tickers:
-        ohlcv_df = _load_raw_ohlcv(ticker)
-        raw_ohlcv_by_ticker[ticker] = ohlcv_df
-        if not ohlcv_df.empty:
-            norm_dates = _normalize_date_index(ohlcv_df.index)
-            min_dates.append(norm_dates.min())
-            max_dates.append(norm_dates.max())
+        full_df = _load_raw_ohlcv(ticker)
+        full_ohlcv_by_ticker[ticker] = full_df
+        if full_df.empty:
+            decision_ohlcv_by_ticker[ticker] = pd.DataFrame()
+            continue
 
+        norm_full = _normalize_date_index(full_df.index)
+        full_min_dates.append(norm_full.min())
+        full_max_dates.append(norm_full.max())
+
+        if validate_days > 0:
+            if len(full_df) <= validate_days:
+                print(
+                    f"Skipping {ticker} in replay: insufficient rows "
+                    f"({len(full_df)} <= {validate_days})."
+                )
+                decision_ohlcv_by_ticker[ticker] = pd.DataFrame()
+                continue
+            decision_df = full_df.iloc[:-validate_days].copy()
+        else:
+            decision_df = full_df
+
+        decision_ohlcv_by_ticker[ticker] = decision_df
+        decision_dates.append(_normalize_date_index(decision_df.index)[-1])
+
+    full_nifty_raw: pd.DataFrame | None = None
     nifty_features: pd.DataFrame | None = None
-    if min_dates and max_dates:
-        nifty_features = _fetch_nifty_features(min(min_dates), max(max_dates))
+    decision_date: pd.Timestamp | None = max(decision_dates) if decision_dates else None
+    validation_date: pd.Timestamp | None = max(full_max_dates) if full_max_dates else None
+
+    if full_min_dates and full_max_dates:
+        full_nifty_raw = _fetch_nifty_raw(min(full_min_dates), max(full_max_dates))
+        if validate_days > 0 and decision_date is not None:
+            decision_nifty_raw = full_nifty_raw.loc[full_nifty_raw.index <= decision_date]
+            if not decision_nifty_raw.empty:
+                nifty_features = _compute_nifty_features(decision_nifty_raw)
+            else:
+                decision_ohlcv_by_ticker = {t: pd.DataFrame() for t in tickers}
+        elif validate_days == 0:
+            nifty_features = _compute_nifty_features(full_nifty_raw)
 
     surveyor = CompanySurveyor(nifty_features=nifty_features)
     results: list[dict[str, Any]] = []
     for ticker in tickers:
+        ohlcv_df = decision_ohlcv_by_ticker.get(ticker, pd.DataFrame())
+        ticker_decision_date = (
+            _normalize_date_index(ohlcv_df.index)[-1]
+            if not ohlcv_df.empty
+            else decision_date
+        )
         results.append(
             surveyor.evaluate_company(
                 ticker,
-                ohlcv_df=raw_ohlcv_by_ticker.get(ticker),
+                ohlcv_df=ohlcv_df,
+                save_features=(validate_days == 0),
+                decision_date=ticker_decision_date if validate_days > 0 else None,
+                replay_mode=(validate_days > 0),
             )
         )
 
-    output_path = Path(settings.CLEANED_DATA_DIR) / "surveyor_signals.json"
+    output_name = (
+        f"surveyor_replay_{validate_days}d_signals.json"
+        if validate_days > 0
+        else "surveyor_signals.json"
+    )
+    output_path = Path(settings.CLEANED_DATA_DIR) / output_name
     output_path.parent.mkdir(parents=True, exist_ok=True)
     output_path.write_text(
         json.dumps(results, indent=2, ensure_ascii=False),
@@ -584,6 +1174,37 @@ def main() -> None:
     )
 
     print_signals_table(results, output_path=output_path)
+
+    if args.capital > 0.0:
+        allocation = build_portfolio_allocation(
+            results=results,
+            decision_ohlcv_by_ticker=decision_ohlcv_by_ticker,
+            nifty_features=nifty_features,
+            decision_date=decision_date,
+            capital=args.capital,
+            validation_mode=(validate_days > 0),
+        )
+        print_allocation_table(allocation)
+        if validate_days > 0 and decision_date is not None and validation_date is not None:
+            print_validation_summary(
+                allocation=allocation,
+                full_ohlcv_by_ticker=full_ohlcv_by_ticker,
+                full_nifty_raw=full_nifty_raw,
+                decision_date=decision_date,
+                validation_date=validation_date,
+            )
+
+    if validate_days > 0:
+        print_directional_accuracy_scorecard(
+            results=results,
+            decision_ohlcv_by_ticker=decision_ohlcv_by_ticker,
+            full_ohlcv_by_ticker=full_ohlcv_by_ticker,
+        )
+        if args.capital <= 0.0:
+            print(
+                "\nPass --capital <amount> alongside --validate-days-ago to also "
+                "compute portfolio allocation and rupee P&L."
+            )
 
 
 if __name__ == "__main__":

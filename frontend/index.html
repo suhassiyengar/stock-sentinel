@@ -1,0 +1,1240 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Stock Sentinel — Portfolio Allocator</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.6/dist/chart.umd.min.js"></script>
+  <style>
+    :root {
+      --bg-page: #F8FAFC;
+      --bg-surface: #FFFFFF;
+      --border: #E2E8F0;
+      --divider: #F1F5F9;
+      --text-primary: #0F172A;
+      --text-secondary: #64748B;
+      --btn-primary: #0F172A;
+      --btn-primary-hover: #1E293B;
+      --bull-text: #059669;
+      --bull-bg: #ECFDF5;
+      --bear-text: #DC2626;
+      --bear-bg: #FEF2F2;
+      --neutral-text: #475569;
+      --neutral-bg: #F1F5F9;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    body {
+      font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      background-color: var(--bg-page);
+      color: var(--text-primary);
+      min-height: 100vh;
+      line-height: 1.5;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    .tabular {
+      font-variant-numeric: tabular-nums;
+    }
+
+    .top-bar {
+      background: var(--bg-surface);
+      border-bottom: 1px solid var(--border);
+    }
+
+    .top-bar-inner {
+      max-width: 1120px;
+      margin: 0 auto;
+      padding: 16px 24px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+
+    .brand-title {
+      font-size: 1.125rem;
+      font-weight: 600;
+      letter-spacing: -0.02em;
+      color: var(--text-primary);
+    }
+
+    .brand-meta {
+      font-size: 0.78rem;
+      color: var(--text-secondary);
+    }
+
+    .sync-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 2px 9px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--bg-page);
+      color: var(--text-secondary);
+      font-size: 0.72rem;
+      font-weight: 500;
+      letter-spacing: 0.01em;
+    }
+
+    .sync-pill.syncing {
+      color: var(--text-primary);
+      background: var(--neutral-bg);
+    }
+
+    .sync-dot {
+      width: 5px;
+      height: 5px;
+      border-radius: 50%;
+      background: #94A3B8;
+    }
+
+    .sync-pill.syncing .sync-dot {
+      background: #2563EB;
+      animation: syncPulse 1.2s ease-in-out infinite;
+    }
+
+    @keyframes syncPulse {
+      0%, 100% {
+        opacity: 1;
+      }
+      50% {
+        opacity: 0.35;
+      }
+    }
+
+    .top-actions {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+
+    .regime-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      padding: 5px 12px;
+      border-radius: 999px;
+      font-size: 0.78rem;
+      font-weight: 600;
+      letter-spacing: 0.01em;
+    }
+
+    .regime-pill.bull {
+      color: var(--bull-text);
+      background: var(--bull-bg);
+    }
+
+    .regime-pill.bear {
+      color: var(--bear-text);
+      background: var(--bear-bg);
+    }
+
+    .regime-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: currentColor;
+    }
+
+    .btn-outline {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      background: var(--bg-surface);
+      color: var(--text-primary);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 7px 14px;
+      font-family: inherit;
+      font-size: 0.84rem;
+      font-weight: 500;
+      cursor: pointer;
+      transition: background-color 0.15s ease, border-color 0.15s ease;
+    }
+
+    .btn-outline:hover:not(:disabled) {
+      background: var(--bg-page);
+      border-color: #CBD5E1;
+    }
+
+    .btn-outline:disabled {
+      opacity: 0.6;
+      cursor: not-allowed;
+    }
+
+    .spinner {
+      width: 13px;
+      height: 13px;
+      border: 1.5px solid #CBD5E1;
+      border-top-color: var(--text-primary);
+      border-radius: 50%;
+      animation: spin 0.7s linear infinite;
+      display: none;
+    }
+
+    .btn-outline.loading .spinner {
+      display: inline-block;
+    }
+
+    @keyframes spin {
+      to {
+        transform: rotate(360deg);
+      }
+    }
+
+    .page-container {
+      max-width: 1120px;
+      margin: 0 auto;
+      padding: 28px 24px 56px;
+      display: flex;
+      flex-direction: column;
+      gap: 20px;
+    }
+
+    .workspace-wrap {
+      position: relative;
+      display: flex;
+      flex-direction: column;
+      gap: 20px;
+    }
+
+    .loading-overlay {
+      position: absolute;
+      inset: 0;
+      background: rgba(248, 250, 252, 0.78);
+      backdrop-filter: blur(2px);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      border-radius: 8px;
+      z-index: 20;
+    }
+
+    .loading-overlay.visible {
+      display: flex;
+    }
+
+    .loading-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      background: var(--bg-surface);
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      padding: 8px 16px;
+      font-size: 0.84rem;
+      font-weight: 500;
+      color: var(--text-primary);
+    }
+
+    .loading-pill .overlay-spinner {
+      width: 14px;
+      height: 14px;
+      border: 2px solid var(--border);
+      border-top-color: var(--text-primary);
+      border-radius: 50%;
+      animation: spin 0.7s linear infinite;
+    }
+
+    .card {
+      background: var(--bg-surface);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+    }
+
+    .error-banner {
+      display: none;
+      padding: 10px 14px;
+      border-radius: 8px;
+      font-size: 0.84rem;
+      color: var(--bear-text);
+      background: var(--bear-bg);
+      border: 1px solid #FECACA;
+    }
+
+    .error-banner.visible {
+      display: block;
+    }
+
+    .control-strip {
+      padding: 14px 20px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+    }
+
+    .control-form {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 12px;
+    }
+
+    .input-group {
+      display: flex;
+      align-items: center;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      background: var(--bg-surface);
+      padding: 0 12px;
+      height: 38px;
+      transition: border-color 0.15s ease;
+    }
+
+    .input-group:focus-within {
+      border-color: var(--text-primary);
+    }
+
+    .input-label-inline {
+      font-size: 0.75rem;
+      font-weight: 500;
+      color: var(--text-secondary);
+      margin-right: 8px;
+    }
+
+    .currency-symbol {
+      font-size: 0.88rem;
+      font-weight: 500;
+      color: var(--text-secondary);
+      margin-right: 4px;
+    }
+
+    .capital-input {
+      border: none;
+      outline: none;
+      font-family: inherit;
+      font-size: 0.9rem;
+      font-weight: 600;
+      color: var(--text-primary);
+      width: 120px;
+      background: transparent;
+    }
+
+    .segmented-control {
+      display: inline-flex;
+      background: var(--divider);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 3px;
+      gap: 2px;
+    }
+
+    .seg-btn {
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--text-secondary);
+      font-family: inherit;
+      font-size: 0.8125rem;
+      font-weight: 500;
+      padding: 5px 12px;
+      border-radius: 6px;
+      cursor: pointer;
+      transition: background-color 0.15s ease, color 0.15s ease;
+      white-space: nowrap;
+    }
+
+    .seg-btn:hover {
+      color: var(--text-primary);
+    }
+
+    .seg-btn.active {
+      background: var(--bg-surface);
+      color: var(--text-primary);
+      font-weight: 600;
+      border-color: var(--border);
+    }
+
+    .btn-primary {
+      height: 38px;
+      padding: 0 18px;
+      border: none;
+      border-radius: 8px;
+      background: var(--btn-primary);
+      color: #FFFFFF;
+      font-family: inherit;
+      font-size: 0.85rem;
+      font-weight: 500;
+      cursor: pointer;
+      transition: background-color 0.15s ease;
+    }
+
+    .btn-primary:hover:not(:disabled) {
+      background: var(--btn-primary-hover);
+    }
+
+    .btn-primary:disabled {
+      opacity: 0.6;
+      cursor: not-allowed;
+    }
+
+    .inline-stats {
+      display: flex;
+      align-items: center;
+      gap: 24px;
+      margin-left: auto;
+    }
+
+    .stat-item {
+      display: flex;
+      align-items: baseline;
+      gap: 7px;
+    }
+
+    .stat-label {
+      font-size: 0.78rem;
+      color: var(--text-secondary);
+      font-weight: 500;
+    }
+
+    .stat-val {
+      font-size: 0.95rem;
+      font-weight: 600;
+      color: var(--text-primary);
+    }
+
+    .main-grid {
+      display: grid;
+      grid-template-columns: 1fr 1.18fr;
+      gap: 20px;
+      align-items: stretch;
+    }
+
+    @media (max-width: 900px) {
+      .main-grid {
+        grid-template-columns: 1fr;
+      }
+
+      .inline-stats {
+        margin-left: 0;
+      }
+    }
+
+    .alloc-card {
+      padding: 22px 24px;
+      display: flex;
+      flex-direction: column;
+      gap: 18px;
+    }
+
+    .card-heading {
+      font-size: 0.95rem;
+      font-weight: 600;
+      color: var(--text-primary);
+      letter-spacing: -0.01em;
+    }
+
+    .chart-wrap {
+      position: relative;
+      height: 220px;
+      width: 100%;
+    }
+
+    .legend-list {
+      list-style: none;
+      border-top: 1px solid var(--divider);
+      padding-top: 12px;
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px 18px;
+    }
+
+    @media (max-width: 520px) {
+      .legend-list {
+        grid-template-columns: 1fr;
+      }
+    }
+
+    .legend-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 0.8rem;
+      gap: 8px;
+    }
+
+    .legend-left {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+    }
+
+    .legend-swatch {
+      width: 8px;
+      height: 8px;
+      border-radius: 2px;
+      flex-shrink: 0;
+    }
+
+    .legend-name {
+      font-weight: 500;
+      color: var(--text-primary);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .legend-metrics {
+      color: var(--text-secondary);
+      white-space: nowrap;
+    }
+
+    .right-col {
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    .outlook-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 16px;
+      flex: 1;
+    }
+
+    @media (max-width: 560px) {
+      .outlook-grid {
+        grid-template-columns: 1fr;
+      }
+    }
+
+    .outlook-card {
+      padding: 22px 24px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 18px;
+    }
+
+    .outlook-title {
+      font-size: 0.75rem;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--text-secondary);
+    }
+
+    .outlook-main {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .outlook-value {
+      font-size: 1.6rem;
+      font-weight: 600;
+      letter-spacing: -0.025em;
+      color: var(--text-primary);
+    }
+
+    .outlook-return {
+      font-size: 0.9rem;
+      font-weight: 500;
+    }
+
+    .outlook-return.pos {
+      color: var(--bull-text);
+    }
+
+    .outlook-return.neg {
+      color: var(--bear-text);
+    }
+
+    .outlook-range {
+      border-top: 1px solid var(--divider);
+      padding-top: 12px;
+      font-size: 0.8rem;
+      color: var(--text-secondary);
+    }
+
+    .outlook-range strong {
+      font-weight: 500;
+      color: var(--text-primary);
+    }
+
+    .projection-footnote {
+      font-size: 0.76rem;
+      color: var(--text-secondary);
+      line-height: 1.5;
+      padding: 2px 4px;
+    }
+
+    .table-card {
+      padding: 22px 0 8px;
+    }
+
+    .table-header-row {
+      padding: 0 24px 16px;
+    }
+
+    .table-scroll {
+      overflow-x: auto;
+    }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+    }
+
+    thead th {
+      text-align: right;
+      padding: 10px 16px;
+      font-size: 11px;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--text-secondary);
+      border-bottom: 1px solid var(--border);
+      white-space: nowrap;
+    }
+
+    thead th:first-child,
+    thead th:nth-child(2) {
+      text-align: left;
+    }
+
+    thead th:first-child,
+    tbody td:first-child {
+      padding-left: 24px;
+    }
+
+    thead th:last-child,
+    tbody td:last-child {
+      padding-right: 24px;
+    }
+
+    tbody tr {
+      border-bottom: 1px solid var(--divider);
+      transition: background-color 0.12s ease;
+    }
+
+    tbody tr:last-child {
+      border-bottom: none;
+    }
+
+    tbody tr:hover {
+      background: var(--bg-page);
+    }
+
+    tbody td {
+      padding: 13px 16px;
+      font-size: 0.875rem;
+      text-align: right;
+      color: var(--text-primary);
+      white-space: nowrap;
+    }
+
+    tbody td:first-child,
+    tbody td:nth-child(2) {
+      text-align: left;
+    }
+
+    .ticker-symbol {
+      font-weight: 600;
+      color: var(--text-primary);
+    }
+
+    .ticker-company {
+      display: block;
+      font-size: 0.75rem;
+      color: var(--text-secondary);
+      margin-top: 1px;
+    }
+
+    .pill-badge {
+      display: inline-block;
+      padding: 2px 9px;
+      border-radius: 999px;
+      font-size: 0.72rem;
+      font-weight: 600;
+      letter-spacing: 0.03em;
+    }
+
+    .pill-BULLISH {
+      color: var(--bull-text);
+      background: var(--bull-bg);
+    }
+
+    .pill-NEUTRAL {
+      color: var(--neutral-text);
+      background: var(--neutral-bg);
+    }
+
+    .pill-BEARISH {
+      color: var(--bear-text);
+      background: var(--bear-bg);
+    }
+
+    .muted-cell {
+      color: var(--text-secondary);
+    }
+  </style>
+</head>
+<body>
+  <header class="top-bar">
+    <div class="top-bar-inner">
+      <div class="brand">
+        <h1 class="brand-title">Stock Sentinel</h1>
+        <span class="brand-meta" id="scan-timestamp">Loading market state...</span>
+        <span class="sync-pill" id="sync-pill">
+          <span class="sync-dot"></span>
+          <span id="sync-pill-text">Auto-sync: 3m</span>
+        </span>
+      </div>
+      <div class="top-actions">
+        <div class="regime-pill bull" id="nifty-pill">
+          <span class="regime-dot"></span>
+          <span id="nifty-pill-text">Nifty 50: --</span>
+        </div>
+        <button class="btn-outline" id="refresh-btn" type="button">
+          <span class="spinner" id="refresh-spinner"></span>
+          <span id="refresh-label">Refresh Signals</span>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main class="page-container">
+    <div class="error-banner" id="error-banner"></div>
+
+    <section class="card control-strip">
+      <form class="control-form" id="alloc-form">
+        <div class="input-group">
+          <span class="input-label-inline">Capital</span>
+          <span class="currency-symbol">₹</span>
+          <input class="capital-input tabular" id="capital-input" type="number" min="0" step="1000" value="100000" required />
+        </div>
+
+        <div class="segmented-control" id="mode-toggle" role="group" aria-label="Allocation Strategy">
+          <button class="seg-btn active" type="button" data-mode="optimal" aria-pressed="true">Optimal (Model)</button>
+          <button class="seg-btn" type="button" data-mode="inv_vol_nifty_cap" aria-pressed="false">Inv-Vol + Cap</button>
+          <button class="seg-btn" type="button" data-mode="equal_weight" aria-pressed="false">Equal-Weight</button>
+        </div>
+
+        <button class="btn-primary" id="allocate-btn" type="submit">Allocate</button>
+      </form>
+
+      <div class="inline-stats">
+        <div class="stat-item">
+          <span class="stat-label">Deployed</span>
+          <span class="stat-val tabular" id="stat-deployed">₹0</span>
+        </div>
+        <div class="stat-item">
+          <span class="stat-label">Money on Hold</span>
+          <span class="stat-val tabular" id="stat-cash">₹0</span>
+        </div>
+      </div>
+    </section>
+
+    <div class="workspace-wrap">
+      <div class="loading-overlay" id="loading-overlay" aria-live="polite">
+        <div class="loading-pill">
+          <span class="overlay-spinner"></span>
+          <span id="loading-overlay-text">Updating portfolio...</span>
+        </div>
+      </div>
+
+    <section class="main-grid">
+      <div class="card alloc-card">
+        <h2 class="card-heading">Portfolio Allocation</h2>
+        <div class="chart-wrap">
+          <canvas id="alloc-chart"></canvas>
+        </div>
+        <ul class="legend-list" id="alloc-legend"></ul>
+      </div>
+
+      <div class="right-col">
+        <div class="outlook-grid">
+          <div class="card outlook-card">
+            <div class="outlook-title">10-Day Outlook</div>
+            <div class="outlook-main">
+              <div class="outlook-value tabular" id="p10-val">₹0.00</div>
+              <div class="outlook-return pos tabular" id="p10-ret">+₹0.00 (+0.00%)</div>
+            </div>
+            <div class="outlook-range tabular">
+              Range: <strong id="p10-range">₹0 – ₹0</strong>
+            </div>
+          </div>
+
+          <div class="card outlook-card">
+            <div class="outlook-title">20-Day Outlook</div>
+            <div class="outlook-main">
+              <div class="outlook-value tabular" id="p20-val">₹0.00</div>
+              <div class="outlook-return pos tabular" id="p20-ret">+₹0.00 (+0.00%)</div>
+            </div>
+            <div class="outlook-range tabular">
+              Range: <strong id="p20-range">₹0 – ₹0</strong>
+            </div>
+          </div>
+        </div>
+
+        <p class="projection-footnote">
+          Projections are estimates derived from historical 5-year regime drift and trailing 20-day volatility (±0.5σ scaled by √(horizon / 252)) weighted by actual deployed capital. Past behavior does not guarantee future results.
+        </p>
+      </div>
+    </section>
+
+    <section class="card table-card">
+      <div class="table-header-row">
+        <h2 class="card-heading">Signal &amp; Allocation Breakdown</h2>
+      </div>
+      <div class="table-scroll">
+        <table>
+          <thead>
+            <tr>
+              <th>Ticker</th>
+              <th>Signal</th>
+              <th>Tech</th>
+              <th>Fund</th>
+              <th>News</th>
+              <th>Close ₹</th>
+              <th>Weight %</th>
+              <th>Shares</th>
+              <th>Invested ₹</th>
+            </tr>
+          </thead>
+          <tbody id="signals-tbody"></tbody>
+        </table>
+      </div>
+    </section>
+    </div>
+  </main>
+
+  <script>
+    const SLICE_PALETTE = [
+      "#0F172A",
+      "#334155",
+      "#0D9488",
+      "#2563EB",
+      "#4F46E5",
+      "#64748B"
+    ];
+    const CASH_COLOR = "#CBD5E1";
+
+    let selectedMode = "optimal";
+    let allocChart = null;
+    let centerDeployedText = "₹0";
+    let lastKnownUpdatedAt = null;
+    let statusSyncInFlight = false;
+    const STATUS_POLL_MS = 30000;
+
+    const inrDec = new Intl.NumberFormat("en-IN", {
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2
+    });
+    const inrInt = new Intl.NumberFormat("en-IN", {
+      maximumFractionDigits: 0
+    });
+
+    function fmtInr(value, whole = false) {
+      const n = Number(value || 0);
+      return "₹" + (whole ? inrInt.format(Math.round(n)) : inrDec.format(n));
+    }
+
+    function escapeHtml(text) {
+      return String(text || "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
+    }
+
+    function showError(msg) {
+      const el = document.getElementById("error-banner");
+      if (!msg) {
+        el.textContent = "";
+        el.classList.remove("visible");
+        return;
+      }
+      el.textContent = msg;
+      el.classList.add("visible");
+    }
+
+    const centerTextPlugin = {
+      id: "centerTextPlugin",
+      afterDraw(chart) {
+        const { ctx, chartArea } = chart;
+        if (!chartArea) return;
+        const cx = (chartArea.left + chartArea.right) / 2;
+        const cy = (chartArea.top + chartArea.bottom) / 2;
+
+        ctx.save();
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+
+        ctx.font = "500 11px Inter, -apple-system, sans-serif";
+        ctx.fillStyle = "#64748B";
+        ctx.fillText("DEPLOYED", cx, cy - 12);
+
+        ctx.font = "600 18px Inter, -apple-system, sans-serif";
+        ctx.fillStyle = "#0F172A";
+        ctx.fillText(centerDeployedText, cx, cy + 10);
+        ctx.restore();
+      }
+    };
+
+    function renderLegend(metaList) {
+      const listEl = document.getElementById("alloc-legend");
+      listEl.innerHTML = metaList
+        .map((item) => {
+          return (
+            "<li class=\"legend-row\">" +
+              "<span class=\"legend-left\">" +
+                "<span class=\"legend-swatch\" style=\"background:" + item.color + "\"></span>" +
+                "<span class=\"legend-name\">" + escapeHtml(item.label) + "</span>" +
+              "</span>" +
+              "<span class=\"legend-metrics tabular\">" +
+                item.weight.toFixed(1) + "% · " + fmtInr(item.invested, true) +
+              "</span>" +
+            "</li>"
+          );
+        })
+        .join("");
+    }
+
+    function renderChart(data) {
+      const active = data.allocations.filter((item) => item.invested > 0);
+      const labels = [];
+      const values = [];
+      const colors = [];
+      const metaList = [];
+
+      active.forEach((item, idx) => {
+        const color = SLICE_PALETTE[idx % SLICE_PALETTE.length];
+        labels.push(item.ticker);
+        values.push(item.invested);
+        colors.push(color);
+        metaList.push({
+          label: item.ticker,
+          weight: item.weight_pct,
+          shares: item.shares,
+          invested: item.invested,
+          color
+        });
+      });
+
+      const moneyOnHold = Number(data.money_on_hold ?? data.cash ?? 0);
+      if (moneyOnHold > 0 || values.length === 0) {
+        const cashVal = data.capital > 0 ? moneyOnHold : 1;
+        const cashWeight = data.capital > 0 ? (moneyOnHold / data.capital) * 100 : 100;
+        labels.push("Money on Hold");
+        values.push(cashVal);
+        colors.push(CASH_COLOR);
+        metaList.push({
+          label: "Money on Hold",
+          weight: cashWeight,
+          shares: 0,
+          invested: moneyOnHold,
+          color: CASH_COLOR
+        });
+      }
+
+      centerDeployedText = fmtInr(data.deployed, true);
+      renderLegend(metaList);
+
+      const canvas = document.getElementById("alloc-chart");
+      if (allocChart) {
+        allocChart.data.labels = labels;
+        allocChart.data.datasets[0].data = values;
+        allocChart.data.datasets[0].backgroundColor = colors;
+        allocChart.$sliceMeta = metaList;
+        allocChart.update();
+        return;
+      }
+
+      allocChart = new Chart(canvas, {
+        type: "doughnut",
+        data: {
+          labels,
+          datasets: [
+            {
+              data: values,
+              backgroundColor: colors,
+              borderColor: "#FFFFFF",
+              borderWidth: 2,
+              hoverOffset: 4
+            }
+          ]
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          cutout: "72%",
+          plugins: {
+            legend: {
+              display: false
+            },
+            tooltip: {
+              backgroundColor: "#FFFFFF",
+              titleColor: "#0F172A",
+              bodyColor: "#475569",
+              borderColor: "#E2E8F0",
+              borderWidth: 1,
+              padding: 10,
+              displayColors: true,
+              boxWidth: 8,
+              boxHeight: 8,
+              callbacks: {
+                title(items) {
+                  if (!items.length) return "";
+                  const meta = items[0].chart.$sliceMeta[items[0].dataIndex];
+                  return meta ? meta.label : items[0].label;
+                },
+                label(ctx) {
+                  const meta = ctx.chart.$sliceMeta[ctx.dataIndex];
+                  if (!meta) return "";
+                  if (meta.label === "Money on Hold") {
+                    return [
+                      "Weight: " + meta.weight.toFixed(2) + "%",
+                      "Amount: " + fmtInr(meta.invested)
+                    ];
+                  }
+                  return [
+                    "Weight: " + meta.weight.toFixed(2) + "%",
+                    "Shares: " + String(Math.round(Number(meta.shares || 0))),
+                    "Invested: " + fmtInr(meta.invested)
+                  ];
+                }
+              }
+            }
+          }
+        },
+        plugins: [centerTextPlugin]
+      });
+      allocChart.$sliceMeta = metaList;
+    }
+
+    function renderOutlook(prefix, proj) {
+      const valEl = document.getElementById(prefix + "-val");
+      const retEl = document.getElementById(prefix + "-ret");
+      const rangeEl = document.getElementById(prefix + "-range");
+
+      valEl.textContent = fmtInr(proj.expected_value);
+
+      const pnlSign = proj.expected_pnl >= 0 ? "+" : "-";
+      const pctSign = proj.expected_pct >= 0 ? "+" : "-";
+      retEl.textContent =
+        pnlSign + fmtInr(Math.abs(proj.expected_pnl)) +
+        " (" + pctSign + Math.abs(proj.expected_pct).toFixed(2) + "%)";
+      retEl.className = "outlook-return tabular " + (proj.expected_pnl >= 0 ? "pos" : "neg");
+
+      rangeEl.textContent =
+        fmtInr(proj.low_value, true) + " – " + fmtInr(proj.high_value, true);
+    }
+
+    function renderTable(signals) {
+      const tbody = document.getElementById("signals-tbody");
+      const sorted = [...signals].sort((a, b) => {
+        if (b.invested !== a.invested) return b.invested - a.invested;
+        return b.surveyor_score - a.surveyor_score;
+      });
+
+      tbody.innerHTML = sorted
+        .map((row) => {
+          const closeText = row.close !== null ? fmtInr(row.close) : "N/A";
+          const isUnallocated = Number(row.invested || 0) <= 0;
+          const mutedCls = isUnallocated ? " muted-cell" : "";
+          const sharesText = String(Math.round(Number(row.shares || 0)));
+          return (
+            "<tr>" +
+              "<td><span class=\"ticker-symbol\">" + escapeHtml(row.ticker) + "</span>" +
+              "<span class=\"ticker-company\">" + escapeHtml(row.company_name) + "</span></td>" +
+              "<td><span class=\"pill-badge pill-" + escapeHtml(row.signal) + "\">" + escapeHtml(row.signal) + "</span></td>" +
+              "<td class=\"tabular\">" + row.technical_score.toFixed(1) + "</td>" +
+              "<td class=\"tabular\">" + row.fundamental_score.toFixed(1) + "</td>" +
+              "<td class=\"tabular\">" + row.sentiment_score.toFixed(1) + "</td>" +
+              "<td class=\"tabular\">" + closeText + "</td>" +
+              "<td class=\"tabular" + mutedCls + "\">" + row.weight_pct.toFixed(2) + "%</td>" +
+              "<td class=\"tabular" + mutedCls + "\">" + sharesText + "</td>" +
+              "<td class=\"tabular" + mutedCls + "\">" + fmtInr(row.invested) + "</td>" +
+            "</tr>"
+          );
+        })
+        .join("");
+    }
+
+    function updateSyncPill(isRefreshing, intervalSeconds = 180) {
+      const pill = document.getElementById("sync-pill");
+      const text = document.getElementById("sync-pill-text");
+      if (!pill || !text) return;
+      const syncing = Boolean(isRefreshing);
+      pill.classList.toggle("syncing", syncing);
+      if (syncing) {
+        text.textContent = "Syncing...";
+        return;
+      }
+      const mins = Math.max(1, Math.round(Number(intervalSeconds || 180) / 60));
+      text.textContent = "Auto-sync: " + mins + "m";
+    }
+
+    function renderDashboard(data) {
+      const pill = document.getElementById("nifty-pill");
+      const pillText = document.getElementById("nifty-pill-text");
+      const isBear = data.nifty_regime === "BEAR";
+      pill.className = "regime-pill " + (isBear ? "bear" : "bull");
+      pillText.textContent = "Nifty 50: " + data.nifty_regime;
+
+      const tsEl = document.getElementById("scan-timestamp");
+      if (data.last_updated_utc) {
+        lastKnownUpdatedAt = data.last_updated_utc;
+        tsEl.textContent = "Updated " + new Date(data.last_updated_utc).toLocaleString();
+      }
+
+      document.getElementById("stat-deployed").textContent = fmtInr(data.deployed);
+      document.getElementById("stat-cash").textContent = fmtInr(Number(data.money_on_hold ?? data.cash ?? 0));
+
+      renderChart(data);
+      renderOutlook("p10", data.projections.days_10);
+      renderOutlook("p20", data.projections.days_20);
+      renderTable(data.all_signals);
+    }
+
+    function setLoadingOverlay(visible, message = "Updating portfolio...") {
+      const overlay = document.getElementById("loading-overlay");
+      const textEl = document.getElementById("loading-overlay-text");
+      if (textEl) {
+        textEl.textContent = message;
+      }
+      if (overlay) {
+        overlay.classList.toggle("visible", Boolean(visible));
+      }
+    }
+
+    async function fetchAllocation(withOverlay = false, silent = false) {
+      if (!silent) {
+        showError("");
+      }
+      const capInput = document.getElementById("capital-input");
+      const capital = Number(capInput.value);
+
+      if (!Number.isFinite(capital) || capital < 0) {
+        if (!silent) {
+          showError("Enter a valid non-negative rupee capital amount.");
+        }
+        return;
+      }
+
+      const btn = document.getElementById("allocate-btn");
+      btn.disabled = true;
+      if (withOverlay) {
+        setLoadingOverlay(true, "Loading portfolio allocation...");
+      }
+      try {
+        const params = new URLSearchParams({
+          capital: String(capital),
+          mode: selectedMode
+        });
+        const resp = await fetch("/api/allocate?" + params.toString());
+        if (!resp.ok) {
+          throw new Error("Allocation request failed (" + resp.status + ").");
+        }
+        const payload = await resp.json();
+        renderDashboard(payload);
+      } catch (err) {
+        if (!silent) {
+          showError(err.message || "Unable to fetch allocation.");
+        }
+      } finally {
+        btn.disabled = false;
+        if (withOverlay) {
+          setLoadingOverlay(false);
+        }
+      }
+    }
+
+    async function pollStatus() {
+      if (statusSyncInFlight) return;
+      statusSyncInFlight = true;
+      try {
+        const resp = await fetch("/api/status");
+        if (!resp.ok) return;
+        const status = await resp.json();
+        updateSyncPill(status.is_refreshing, status.interval_seconds);
+
+        if (status.updated_at && status.updated_at !== lastKnownUpdatedAt) {
+          const rawCap = document.getElementById("capital-input").value.trim();
+          const capVal = Number(rawCap);
+          if (rawCap !== "" && Number.isFinite(capVal) && capVal >= 0) {
+            await fetchAllocation(false, true);
+          }
+        }
+      } catch (err) {
+      } finally {
+        statusSyncInFlight = false;
+      }
+    }
+
+    async function refreshSignals() {
+      showError("");
+      const btn = document.getElementById("refresh-btn");
+      const label = document.getElementById("refresh-label");
+      btn.disabled = true;
+      btn.classList.add("loading");
+      label.textContent = "Refreshing...";
+      updateSyncPill(true);
+      setLoadingOverlay(true, "Running live FinBERT & SVM_RBF scan...");
+      try {
+        const resp = await fetch("/api/refresh", { method: "POST" });
+        if (!resp.ok) {
+          throw new Error("Signal refresh failed (" + resp.status + ").");
+        }
+        await fetchAllocation(false);
+      } catch (err) {
+        showError(err.message || "Unable to refresh live signals.");
+      } finally {
+        btn.disabled = false;
+        btn.classList.remove("loading");
+        label.textContent = "Refresh Signals";
+        setLoadingOverlay(false);
+        await pollStatus();
+      }
+    }
+
+    document.getElementById("mode-toggle").addEventListener("click", (event) => {
+      const btn = event.target.closest(".seg-btn");
+      if (!btn) return;
+      const mode = btn.getAttribute("data-mode");
+      if (!mode || mode === selectedMode) return;
+      selectedMode = mode;
+      document.querySelectorAll("#mode-toggle .seg-btn").forEach((el) => {
+        const active = el === btn;
+        el.classList.toggle("active", active);
+        el.setAttribute("aria-pressed", active ? "true" : "false");
+      });
+      fetchAllocation(false);
+    });
+
+    document.getElementById("alloc-form").addEventListener("submit", (event) => {
+      event.preventDefault();
+      fetchAllocation(false);
+    });
+    document.getElementById("refresh-btn").addEventListener("click", refreshSignals);
+    window.addEventListener("DOMContentLoaded", async () => {
+      await fetchAllocation(true);
+      await pollStatus();
+      window.setInterval(pollStatus, STATUS_POLL_MS);
+    });
+  </script>
+</body>
+</html>

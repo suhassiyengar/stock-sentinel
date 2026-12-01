@@ -95,3 +95,35 @@ Instead of forcing one giant model to do everything, I am splitting the system i
 ### Next Step
 
 - Ingest 5-year historical data across the 10-stock NSE watchlist (`src/ingestion/company_data.py`), validate live Model 1 outputs (`src/models/surveyor.py`), and begin Model 2 (The Predictor).
+
+
+---
+
+## Day 4
+
+- **Date:** December 1, 2026
+- **Focus:** Walk-Forward Portfolio Backtest, Adversarial News Stress Test, FastAPI Allocator API & Institutional UI
+
+### Day 4 Progress
+
+- **Walk-Forward Portfolio Backtest (`src/models/portfolio_backtest.py`):**
+  - Upgraded to event-driven regime-flip rebalancing and added `Inv-Vol (No Cap, Net)` alongside `Equal-Weight (Net)`, `Inv-Vol + Nifty Cap (Net)`, and `Nifty 50 Buy & Hold` (`2023-04-13` to `2026-11-30`, 894 OOS days, 20 bps round-trip cost, ₹100,000 capital).
+  - **`Equal-Weight (Net)`:** ₹2,26,470.65 (**+126.47%**, **25.23% CAGR**, **1.50 Sharpe**, **-20.04% MaxDD**).
+  - **`Inv-Vol + Nifty Cap (Net)`:** ₹1,84,103.35 (**+84.10%**, **18.29% CAGR**, **1.45 Sharpe**, **-16.84% MaxDD**).
+  - **`Inv-Vol (No Cap, Net)`:** ₹2,00,061.03 (**+100.06%**, **21.03% CAGR**, **1.37 Sharpe**).
+  - **`Nifty 50 Buy & Hold`:** ₹1,46,682.47 (**+46.68%**, **11.12% CAGR**, **0.90 Sharpe**).
+- **Adversarial False-News Stress Test (`src/models/stress_test_news.py`):**
+  - Injected fabricated catastrophic headlines into `WIPRO.NS`: FinBERT `59.44 -> 15.14`, composite score `77.17 -> 66.09`, **`BULLISH`** & ₹17,393.40 allocation **INSULATED**.
+  - Injected fabricated euphoric headlines into `ITC.NS`: FinBERT `40.39 -> 92.19`, composite score `40.84 -> 53.79`, **`NEUTRAL`** & ₹0 allocation **INSULATED**.
+- **FastAPI Backend (`src/api/server.py`):**
+  - Built conviction-weighted `optimal` allocation mode (default) with a strict 2-phase price-aware whole-share allocator (min 3 affordable stocks, diversifies across unique optimal picks before repeating shares) and `money_on_hold` accounting.
+  - Aligned 10-day and 20-day expected returns with `SVM_RBF` probability (`p * mu_up + (1 - p) * mu_down`).
+  - Wired automatic `yfinance` price/OHLCV refresh + FinBERT scoring into a 3-minute `lifespan` background worker with `asyncio.Lock` (`refresh_lock`) and `GET /api/status`.
+- **Minimal Institutional Frontend (`frontend/index.html`):**
+  - Designed light-mode fintech dashboard (`Inter` + `tabular-nums`, Chart.js doughnut chart, 10d/20d outlook cards, loading/buffer overlay, `Money on Hold` display, and silent 3-minute `Auto-sync` polling).
+- **Research Documentation:**
+  - Drafted IEEE conference-format paper for Stock Sentinel (`stock_sentinel_ieee_paper.pdf`) with embedded backtest figure.
+
+### Next Up (Day 5)
+
+- Weekly/drift-band rebalancing to cut ~14% transaction-cost drag, optional extreme-sentiment veto (`News < 20`), and `README.md` / open-source polish.

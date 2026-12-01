@@ -60,7 +60,7 @@ SURVEYOR_WATCHLIST: dict[str, dict[str, str]] = {
     "KALYANKJIL.NS": {"name": "Kalyan Jewellers", "sector": "Consumer Retail"},
     "RELIANCE.NS": {"name": "Reliance Industries", "sector": "Energy"},
     "SUNPHARMA.NS": {"name": "Sun Pharma", "sector": "Healthcare"},
-    "M&M.NS": {"name": "Mahindra & Mahindra", "sector": "Automobile"},
+    "MARUTI.NS": {"name": "Maruti Suzuki India", "sector": "Automobile"},
     "ITC.NS": {"name": "ITC", "sector": "Consumer Staples"},
     "LT.NS": {"name": "Larsen & Toubro", "sector": "Industrials"},
     "HAL.NS": {"name": "Hindustan Aeronautics", "sector": "Aerospace & Defense"},
