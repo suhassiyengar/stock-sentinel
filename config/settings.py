@@ -65,6 +65,9 @@ SURVEYOR_WATCHLIST: dict[str, dict[str, str]] = {
     "LT.NS": {"name": "Larsen & Toubro", "sector": "Industrials"},
     "HAL.NS": {"name": "Hindustan Aeronautics", "sector": "Aerospace & Defense"},
     "BAJFINANCE.NS": {"name": "Bajaj Finance", "sector": "Financial Services"},
+    "HDFCBANK.NS": {"name": "HDFC Bank", "sector": "Banking"},
+    "LICI.NS": {"name": "LIC India", "sector": "Insurance"},
+    "FEDERALBNK.NS": {"name": "Federal Bank", "sector": "Banking"},
 }
 COMPANY_DATA_DIR = "data/raw/companies"
 

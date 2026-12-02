@@ -99,11 +99,20 @@
       background: var(--neutral-bg);
     }
 
+    .sync-pill.paused {
+      color: var(--neutral-text);
+      background: var(--neutral-bg);
+    }
+
     .sync-dot {
       width: 5px;
       height: 5px;
       border-radius: 50%;
       background: #94A3B8;
+    }
+
+    .sync-pill.live .sync-dot {
+      background: var(--bull-text);
     }
 
     .sync-pill.syncing .sync-dot {
@@ -365,6 +374,60 @@
       border-color: var(--border);
     }
 
+    .horizon-control {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      background: var(--bg-surface);
+      padding: 4px 12px;
+      min-height: 38px;
+      flex-wrap: wrap;
+    }
+
+    .horizon-control .input-label-inline {
+      margin-right: 0;
+    }
+
+    .horizon-slider {
+      width: 96px;
+      accent-color: var(--btn-primary);
+      cursor: pointer;
+    }
+
+    .horizon-days {
+      font-size: 0.84rem;
+      font-weight: 600;
+      color: var(--text-primary);
+      min-width: 54px;
+    }
+
+    .risk-pill {
+      display: inline-flex;
+      align-items: center;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 0.72rem;
+      font-weight: 600;
+      white-space: nowrap;
+    }
+
+    .risk-fast {
+      background: #FEF3C7;
+      color: #B45309;
+    }
+
+    .risk-balanced {
+      background: #F1F5F9;
+      color: #475569;
+    }
+
+    .risk-steady {
+      background: #ECFDF5;
+      color: #059669;
+    }
+
     .btn-primary {
       height: 38px;
       padding: 0 18px;
@@ -435,6 +498,21 @@
       display: flex;
       flex-direction: column;
       gap: 18px;
+    }
+
+    .alloc-notice {
+      display: none;
+      padding: 9px 12px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: var(--bg-page);
+      color: var(--text-secondary);
+      font-size: 0.8rem;
+      line-height: 1.45;
+    }
+
+    .alloc-notice.visible {
+      display: block;
     }
 
     .card-heading {
@@ -525,6 +603,18 @@
       flex-direction: column;
       justify-content: space-between;
       gap: 18px;
+    }
+
+    .outlook-card-primary {
+      border-color: #CBD5E1;
+    }
+
+    .outlook-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
     }
 
     .outlook-title {
@@ -732,6 +822,22 @@
           <button class="seg-btn" type="button" data-mode="equal_weight" aria-pressed="false">Equal-Weight</button>
         </div>
 
+        <div class="horizon-control">
+          <span class="input-label-inline">Horizon</span>
+          <input
+            class="horizon-slider"
+            id="horizon-slider"
+            type="range"
+            min="5"
+            max="60"
+            step="5"
+            value="20"
+            aria-label="Investment Horizon in Trading Days"
+          />
+          <span class="horizon-days tabular" id="horizon-days-label">20 Days</span>
+          <span class="risk-pill risk-balanced" id="horizon-risk-pill">Balanced</span>
+        </div>
+
         <button class="btn-primary" id="allocate-btn" type="submit">Allocate</button>
       </form>
 
@@ -758,6 +864,7 @@
     <section class="main-grid">
       <div class="card alloc-card">
         <h2 class="card-heading">Portfolio Allocation</h2>
+        <div class="alloc-notice" id="alloc-notice" role="status"></div>
         <div class="chart-wrap">
           <canvas id="alloc-chart"></canvas>
         </div>
@@ -766,25 +873,28 @@
 
       <div class="right-col">
         <div class="outlook-grid">
-          <div class="card outlook-card">
-            <div class="outlook-title">10-Day Outlook</div>
+          <div class="card outlook-card outlook-card-primary">
+            <div class="outlook-header">
+              <div class="outlook-title" id="primary-outlook-title">20-Day Outlook</div>
+              <span class="risk-pill risk-balanced" id="primary-risk-pill">Balanced</span>
+            </div>
             <div class="outlook-main">
-              <div class="outlook-value tabular" id="p10-val">₹0.00</div>
-              <div class="outlook-return pos tabular" id="p10-ret">+₹0.00 (+0.00%)</div>
+              <div class="outlook-value tabular" id="primary-val">₹0.00</div>
+              <div class="outlook-return pos tabular" id="primary-ret">+₹0.00 (+0.00%)</div>
             </div>
             <div class="outlook-range tabular">
-              Range: <strong id="p10-range">₹0 – ₹0</strong>
+              Range: <strong id="primary-range">₹0 – ₹0</strong>
             </div>
           </div>
 
           <div class="card outlook-card">
-            <div class="outlook-title">20-Day Outlook</div>
+            <div class="outlook-title" id="baseline-outlook-title">10-Day Baseline</div>
             <div class="outlook-main">
-              <div class="outlook-value tabular" id="p20-val">₹0.00</div>
-              <div class="outlook-return pos tabular" id="p20-ret">+₹0.00 (+0.00%)</div>
+              <div class="outlook-value tabular" id="baseline-val">₹0.00</div>
+              <div class="outlook-return pos tabular" id="baseline-ret">+₹0.00 (+0.00%)</div>
             </div>
             <div class="outlook-range tabular">
-              Range: <strong id="p20-range">₹0 – ₹0</strong>
+              Range: <strong id="baseline-range">₹0 – ₹0</strong>
             </div>
           </div>
         </div>
@@ -833,11 +943,17 @@
     const CASH_COLOR = "#CBD5E1";
 
     let selectedMode = "optimal";
+    let selectedHorizon = 20;
     let allocChart = null;
     let centerDeployedText = "₹0";
     let lastKnownUpdatedAt = null;
     let statusSyncInFlight = false;
-    const STATUS_POLL_MS = 30000;
+    let statusPollTimer = null;
+    let horizonDebounceTimer = null;
+    let allocRequestSeq = 0;
+    const STATUS_POLL_LIVE_MS = 30000;
+    const STATUS_POLL_CLOSED_MS = 300000;
+    const HORIZON_DEBOUNCE_MS = 200;
 
     const inrDec = new Intl.NumberFormat("en-IN", {
       minimumFractionDigits: 2,
@@ -1074,18 +1190,51 @@
         .join("");
     }
 
-    function updateSyncPill(isRefreshing, intervalSeconds = 180) {
+    function updateSyncPill(status) {
       const pill = document.getElementById("sync-pill");
       const text = document.getElementById("sync-pill-text");
       if (!pill || !text) return;
-      const syncing = Boolean(isRefreshing);
-      pill.classList.toggle("syncing", syncing);
+
+      const syncing = Boolean(status && status.is_refreshing);
+      const marketOpen = Boolean(status && status.market_open);
+      const intervalSeconds = Number((status && status.interval_seconds) || 180);
+
+      pill.classList.remove("syncing", "live", "paused");
       if (syncing) {
+        pill.classList.add("syncing");
         text.textContent = "Syncing...";
         return;
       }
-      const mins = Math.max(1, Math.round(Number(intervalSeconds || 180) / 60));
-      text.textContent = "Auto-sync: " + mins + "m";
+      if (marketOpen) {
+        pill.classList.add("live");
+        const mins = Math.max(1, Math.round(intervalSeconds / 60));
+        text.textContent = "Auto-sync: " + mins + "m";
+        return;
+      }
+      pill.classList.add("paused");
+      text.textContent = "Market Closed · Synced";
+    }
+
+    function riskProfileForDays(days) {
+      if (days <= 15) return { label: "Fast / High Risk", cls: "risk-fast" };
+      if (days <= 30) return { label: "Balanced", cls: "risk-balanced" };
+      return { label: "Steady / Lower Risk", cls: "risk-steady" };
+    }
+
+    function applyRiskPill(el, days, labelOverride = null) {
+      if (!el) return;
+      const meta = riskProfileForDays(Number(days));
+      el.className = "risk-pill " + meta.cls;
+      el.textContent = labelOverride || meta.label;
+    }
+
+    function updateHorizonControl(days) {
+      const daysEl = document.getElementById("horizon-days-label");
+      const pillEl = document.getElementById("horizon-risk-pill");
+      if (daysEl) {
+        daysEl.textContent = days + " Days";
+      }
+      applyRiskPill(pillEl, days);
     }
 
     function renderDashboard(data) {
@@ -1104,9 +1253,40 @@
       document.getElementById("stat-deployed").textContent = fmtInr(data.deployed);
       document.getElementById("stat-cash").textContent = fmtInr(Number(data.money_on_hold ?? data.cash ?? 0));
 
+      const noticeEl = document.getElementById("alloc-notice");
+      const noticeText = data.notice ? String(data.notice).trim() : "";
+      if (noticeEl) {
+        noticeEl.textContent = noticeText;
+        noticeEl.classList.toggle("visible", noticeText.length > 0);
+      }
+
       renderChart(data);
-      renderOutlook("p10", data.projections.days_10);
-      renderOutlook("p20", data.projections.days_20);
+
+      const hp = data.projections.horizon_projection || {
+        days: selectedHorizon,
+        risk_profile: riskProfileForDays(selectedHorizon).label,
+        ...data.projections.days_20
+      };
+      const hpDays = Number(hp.days || selectedHorizon);
+      const primaryTitle = document.getElementById("primary-outlook-title");
+      const primaryPill = document.getElementById("primary-risk-pill");
+      const baselineTitle = document.getElementById("baseline-outlook-title");
+
+      if (primaryTitle) {
+        primaryTitle.textContent = hpDays + "-Day Outlook";
+      }
+      applyRiskPill(primaryPill, hpDays, hp.risk_profile);
+      renderOutlook("primary", hp);
+
+      const use10dBaseline = hpDays === 20;
+      if (baselineTitle) {
+        baselineTitle.textContent = use10dBaseline ? "10-Day Baseline" : "20-Day Baseline";
+      }
+      renderOutlook(
+        "baseline",
+        use10dBaseline ? data.projections.days_10 : data.projections.days_20
+      );
+
       renderTable(data.all_signals);
     }
 
@@ -1135,6 +1315,7 @@
         return;
       }
 
+      const reqSeq = ++allocRequestSeq;
       const btn = document.getElementById("allocate-btn");
       btn.disabled = true;
       if (withOverlay) {
@@ -1143,13 +1324,15 @@
       try {
         const params = new URLSearchParams({
           capital: String(capital),
-          mode: selectedMode
+          mode: selectedMode,
+          horizon: String(selectedHorizon)
         });
         const resp = await fetch("/api/allocate?" + params.toString());
         if (!resp.ok) {
           throw new Error("Allocation request failed (" + resp.status + ").");
         }
         const payload = await resp.json();
+        if (reqSeq !== allocRequestSeq) return;
         renderDashboard(payload);
       } catch (err) {
         if (!silent) {
@@ -1163,25 +1346,39 @@
       }
     }
 
+    function scheduleStatusPoll(delayMs) {
+      if (statusPollTimer) {
+        window.clearTimeout(statusPollTimer);
+      }
+      statusPollTimer = window.setTimeout(pollStatus, delayMs);
+    }
+
     async function pollStatus() {
       if (statusSyncInFlight) return;
       statusSyncInFlight = true;
+      let nextPollMs = STATUS_POLL_LIVE_MS;
       try {
         const resp = await fetch("/api/status");
-        if (!resp.ok) return;
-        const status = await resp.json();
-        updateSyncPill(status.is_refreshing, status.interval_seconds);
+        if (resp.ok) {
+          const status = await resp.json();
+          updateSyncPill(status);
 
-        if (status.updated_at && status.updated_at !== lastKnownUpdatedAt) {
-          const rawCap = document.getElementById("capital-input").value.trim();
-          const capVal = Number(rawCap);
-          if (rawCap !== "" && Number.isFinite(capVal) && capVal >= 0) {
-            await fetchAllocation(false, true);
+          if (!status.is_refreshing && !status.market_open) {
+            nextPollMs = STATUS_POLL_CLOSED_MS;
+          }
+
+          if (status.updated_at && status.updated_at !== lastKnownUpdatedAt) {
+            const rawCap = document.getElementById("capital-input").value.trim();
+            const capVal = Number(rawCap);
+            if (rawCap !== "" && Number.isFinite(capVal) && capVal >= 0) {
+              await fetchAllocation(false, true);
+            }
           }
         }
       } catch (err) {
       } finally {
         statusSyncInFlight = false;
+        scheduleStatusPoll(nextPollMs);
       }
     }
 
@@ -1192,7 +1389,7 @@
       btn.disabled = true;
       btn.classList.add("loading");
       label.textContent = "Refreshing...";
-      updateSyncPill(true);
+      updateSyncPill({ is_refreshing: true });
       setLoadingOverlay(true, "Running live FinBERT & SVM_RBF scan...");
       try {
         const resp = await fetch("/api/refresh", { method: "POST" });
@@ -1225,15 +1422,28 @@
       fetchAllocation(false);
     });
 
+    document.getElementById("horizon-slider").addEventListener("input", (event) => {
+      const nextDays = Number(event.target.value);
+      if (!Number.isFinite(nextDays)) return;
+      selectedHorizon = nextDays;
+      updateHorizonControl(selectedHorizon);
+      if (horizonDebounceTimer) {
+        window.clearTimeout(horizonDebounceTimer);
+      }
+      horizonDebounceTimer = window.setTimeout(() => {
+        fetchAllocation(false);
+      }, HORIZON_DEBOUNCE_MS);
+    });
+
     document.getElementById("alloc-form").addEventListener("submit", (event) => {
       event.preventDefault();
       fetchAllocation(false);
     });
     document.getElementById("refresh-btn").addEventListener("click", refreshSignals);
     window.addEventListener("DOMContentLoaded", async () => {
+      updateHorizonControl(selectedHorizon);
       await fetchAllocation(true);
       await pollStatus();
-      window.setInterval(pollStatus, STATUS_POLL_MS);
     });
   </script>
 </body>

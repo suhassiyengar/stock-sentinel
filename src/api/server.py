@@ -10,7 +10,7 @@ import sys
 import tempfile
 import threading
 from contextlib import asynccontextmanager
-from datetime import datetime, timezone
+from datetime import datetime, time, timedelta, timezone
 from pathlib import Path
 from typing import Any, AsyncIterator, Literal
 
@@ -49,7 +49,14 @@ FRONTEND_HTML_PATH = PROJECT_ROOT / "frontend" / "index.html"
 SIGNALS_JSON_PATH = PROJECT_ROOT / settings.CLEANED_DATA_DIR / "surveyor_signals.json"
 MIN_SELECTED_STOCKS = 3
 OPTIMAL_MAX_STOCK_WEIGHT = 0.40
+MIN_HORIZON_DAYS = 5
+MAX_HORIZON_DAYS = 60
+DEFAULT_HORIZON_DAYS = 20
 REFRESH_INTERVAL_SECONDS = 180
+CLOSED_MARKET_SLEEP_SECONDS = 60
+IST = timezone(timedelta(hours=5, minutes=30))
+NSE_OPEN_TIME = time(9, 15)
+NSE_CLOSE_TIME = time(15, 30)
 
 AllocationMode = Literal["optimal", "inv_vol_nifty_cap", "equal_weight"]
 
@@ -60,10 +67,25 @@ _SURVEYOR_INIT_LOCK = threading.Lock()
 _FULL_REFRESH_THREAD_LOCK = threading.Lock()
 _SCAN_CACHE: dict[str, Any] = {}
 _SURVEYOR_SINGLETON: CompanySurveyor | None = None
+post_close_synced = False
 _REFRESH_STATUS: dict[str, Any] = {
     "updated_at": None,
     "is_refreshing": False,
 }
+
+
+def is_nse_market_open(now_ist: datetime | None = None) -> bool:
+    """Return True only during NSE equity market hours (Mon-Fri, 09:15-15:30 IST)."""
+    if now_ist is None:
+        current = datetime.now(IST)
+    elif now_ist.tzinfo is None:
+        current = now_ist.replace(tzinfo=IST)
+    else:
+        current = now_ist.astimezone(IST)
+    return (
+        current.weekday() < 5
+        and NSE_OPEN_TIME <= current.time() <= NSE_CLOSE_TIME
+    )
 
 
 def _set_refreshing(flag: bool) -> None:
@@ -84,15 +106,12 @@ def _get_surveyor(nifty_features: pd.DataFrame) -> CompanySurveyor:
         return _SURVEYOR_SINGLETON
 
 
-def _extract_market_stats(ohlcv_df: pd.DataFrame) -> dict[str, float | None]:
-    """Compute close, 20d vol, and conditional up/down 10d and 20d forward returns."""
-    empty_stats: dict[str, float | None] = {
+def _extract_market_stats(ohlcv_df: pd.DataFrame) -> dict[str, Any]:
+    """Compute close, 20d volatility, and cleaned historical close series."""
+    empty_stats: dict[str, Any] = {
         "close": None,
         "vol_20d": None,
-        "mu_up_10d": 0.0,
-        "mu_down_10d": 0.0,
-        "mu_up_20d": 0.0,
-        "mu_down_20d": 0.0,
+        "close_series": pd.Series(dtype=float),
     }
     if ohlcv_df is None or ohlcv_df.empty or "Close" not in ohlcv_df.columns:
         return empty_stats
@@ -101,37 +120,32 @@ def _extract_market_stats(ohlcv_df: pd.DataFrame) -> dict[str, float | None]:
     if close_series.empty:
         return empty_stats
 
-    latest_close = float(close_series.iloc[-1])
-    vol_20d = _compute_annualized_vol_20d(ohlcv_df)
-
-    fwd_10d = ((close_series.shift(-10) / close_series) - 1.0).dropna()
-    fwd_20d = ((close_series.shift(-20) / close_series) - 1.0).dropna()
-
-    pos_10d = fwd_10d[fwd_10d > 0.0]
-    neg_10d = fwd_10d[fwd_10d <= 0.0]
-    pos_20d = fwd_20d[fwd_20d > 0.0]
-    neg_20d = fwd_20d[fwd_20d <= 0.0]
-
     return {
-        "close": latest_close,
-        "vol_20d": vol_20d,
-        "mu_up_10d": float(pos_10d.mean()) if not pos_10d.empty else 0.0,
-        "mu_down_10d": float(neg_10d.mean()) if not neg_10d.empty else 0.0,
-        "mu_up_20d": float(pos_20d.mean()) if not pos_20d.empty else 0.0,
-        "mu_down_20d": float(neg_20d.mean()) if not neg_20d.empty else 0.0,
+        "close": float(close_series.iloc[-1]),
+        "vol_20d": _compute_annualized_vol_20d(ohlcv_df),
+        "close_series": close_series,
     }
 
 
 def _probability_weighted_return(
-    stats: dict[str, float | None],
+    stats: dict[str, Any],
     tech_score: float,
     horizon_days: int,
 ) -> float:
-    """Compute SVM_RBF probability-weighted forward expected return."""
+    """Compute SVM_RBF probability-weighted forward expected return over horizon_days."""
+    close_series = stats.get("close_series")
+    if close_series is None or close_series.empty or len(close_series) <= horizon_days:
+        return 0.0
+
+    fwd_returns = close_series.pct_change(horizon_days).shift(-horizon_days).dropna()
+    if fwd_returns.empty:
+        return 0.0
+
+    pos_returns = fwd_returns[fwd_returns > 0.0]
+    neg_returns = fwd_returns[fwd_returns <= 0.0]
+    mu_up = float(pos_returns.mean()) if not pos_returns.empty else 0.0
+    mu_down = float(neg_returns.mean()) if not neg_returns.empty else 0.0
     p = max(0.0, min(1.0, float(tech_score) / 100.0))
-    suffix = "10d" if horizon_days == 10 else "20d"
-    mu_up = float(stats.get(f"mu_up_{suffix}") or 0.0)
-    mu_down = float(stats.get(f"mu_down_{suffix}") or 0.0)
     return (p * mu_up) + ((1.0 - p) * mu_down)
 
 
@@ -164,13 +178,13 @@ def _extract_nifty_regime(nifty_features: pd.DataFrame | None) -> dict[str, Any]
 
 def _load_ohlcv_and_nifty() -> tuple[
     dict[str, pd.DataFrame],
-    dict[str, dict[str, float | None]],
+    dict[str, dict[str, Any]],
     pd.DataFrame | None,
 ]:
     """Load watchlist OHLCV files, compute per-ticker market stats, and fetch ^NSEI once."""
     tickers = list(settings.SURVEYOR_WATCHLIST.keys())
     ohlcv_by_ticker: dict[str, pd.DataFrame] = {}
-    market_stats: dict[str, dict[str, float | None]] = {}
+    market_stats: dict[str, dict[str, Any]] = {}
     min_dates: list[pd.Timestamp] = []
     max_dates: list[pd.Timestamp] = []
 
@@ -195,7 +209,7 @@ def _fetch_live_inputs_atomically(
     tickers: list[str],
 ) -> tuple[
     dict[str, pd.DataFrame],
-    dict[str, dict[str, float | None]],
+    dict[str, dict[str, Any]],
     pd.DataFrame,
     dict[str, Any],
 ]:
@@ -204,7 +218,7 @@ def _fetch_live_inputs_atomically(
     company_dir.mkdir(parents=True, exist_ok=True)
 
     ohlcv_by_ticker: dict[str, pd.DataFrame] = {}
-    market_stats: dict[str, dict[str, float | None]] = {}
+    market_stats: dict[str, dict[str, Any]] = {}
     staged_writes: list[tuple[Path, str]] = []
     min_dates: list[pd.Timestamp] = []
     max_dates: list[pd.Timestamp] = []
@@ -373,10 +387,19 @@ def _ensure_cache() -> dict[str, Any]:
     return run_full_refresh()
 
 
+def _horizon_risk_profile(horizon_days: int) -> str:
+    """Classify investment horizon into qualitative risk profile band."""
+    if horizon_days <= 15:
+        return "Fast / High Risk"
+    if horizon_days <= 30:
+        return "Balanced"
+    return "Steady / Lower Risk"
+
+
 def _compute_horizon_projection(
     capital: float,
     allocations: list[dict[str, Any]],
-    market_stats: dict[str, dict[str, float | None]],
+    market_stats: dict[str, dict[str, Any]],
     horizon_days: int,
 ) -> dict[str, float]:
     """Project probability-weighted portfolio value, P&L, and +/-0.5 sigma range."""
@@ -508,10 +531,20 @@ def _build_allocation_payload(
     cache: dict[str, Any],
     capital: float,
     mode: AllocationMode,
+    horizon: int = DEFAULT_HORIZON_DAYS,
 ) -> dict[str, Any]:
-    """Compute conviction-ranked 2-phase whole-share allocation and projections."""
+    """Compute horizon-adaptive 2-phase whole-share allocation and projections."""
+    clamped_horizon = max(MIN_HORIZON_DAYS, min(MAX_HORIZON_DAYS, int(horizon)))
+    t = (clamped_horizon - MIN_HORIZON_DAYS) / float(
+        MAX_HORIZON_DAYS - MIN_HORIZON_DAYS
+    )
+    w_tech = 0.65 - (0.30 * t)
+    w_news = 0.25 - (0.15 * t)
+    w_fund = 0.10 + (0.45 * t)
+    vol_exp = 0.25 + (1.00 * t)
+
     results: list[dict[str, Any]] = cache["results"]
-    market_stats: dict[str, dict[str, float | None]] = cache["market_stats"]
+    market_stats: dict[str, dict[str, Any]] = cache["market_stats"]
     nifty_details: dict[str, Any] = cache["nifty_details"]
     nifty_regime = str(nifty_details.get("state", "BULL"))
     below_sma200 = bool(nifty_details.get("below_sma200", False))
@@ -540,16 +573,37 @@ def _build_allocation_payload(
         vol_20d = stats.get("vol_20d")
         clean_vol = float(vol_20d) if (vol_20d is not None and vol_20d > 0.0) else None
         tech_score = float(row.get("technical_score", 50.0))
-        final_score = float(row.get("surveyor_score", 50.0))
+        fund_score = float(row.get("fundamental_score", 50.0))
+        news_score = float(row.get("sentiment_score", 50.0))
+        horizon_score = (w_tech * tech_score) + (w_fund * fund_score) + (w_news * news_score)
+        exp_ret_10d = _probability_weighted_return(
+            stats=stats,
+            tech_score=tech_score,
+            horizon_days=10,
+        )
         exp_ret_20d = _probability_weighted_return(
             stats=stats,
             tech_score=tech_score,
             horizon_days=20,
         )
+        if clamped_horizon == 10:
+            exp_ret_h = exp_ret_10d
+        elif clamped_horizon == 20:
+            exp_ret_h = exp_ret_20d
+        else:
+            exp_ret_h = _probability_weighted_return(
+                stats=stats,
+                tech_score=tech_score,
+                horizon_days=clamped_horizon,
+            )
+
+        if exp_ret_h <= 0.0 or exp_ret_10d <= 0.0 or exp_ret_20d <= 0.0:
+            continue
+
         effective_vol = clean_vol if clean_vol is not None else 0.25
         conviction = (
-            max(exp_ret_20d, 0.001) * (final_score / 100.0)
-        ) / max(effective_vol, 0.05)
+            max(exp_ret_h, 0.001) * (horizon_score / 100.0)
+        ) / (max(effective_vol, 0.05) ** vol_exp)
 
         candidates.append(
             {
@@ -557,8 +611,8 @@ def _build_allocation_payload(
                 "ticker": ticker,
                 "close": close_price,
                 "vol_20d": clean_vol,
-                "final_score": final_score,
-                "exp_ret_20d": exp_ret_20d,
+                "horizon_score": horizon_score,
+                "exp_ret_h": exp_ret_h,
                 "conviction": conviction,
             }
         )
@@ -572,7 +626,7 @@ def _build_allocation_payload(
     qualifying = [
         c
         for c in eligible_pool
-        if c["row"].get("signal") == "BULLISH" and c["exp_ret_20d"] > 0.0
+        if c["row"].get("signal") == "BULLISH"
     ]
     qualifying.sort(key=lambda c: c["conviction"], reverse=True)
 
@@ -581,8 +635,7 @@ def _build_allocation_payload(
         backfill_pool = [c for c in eligible_pool if c["ticker"] not in chosen_tickers]
         backfill_pool.sort(
             key=lambda c: (
-                1 if c["exp_ret_20d"] > 0.0 else 0,
-                c["final_score"],
+                c["horizon_score"],
                 c["conviction"],
             ),
             reverse=True,
@@ -651,6 +704,7 @@ def _build_allocation_payload(
             "fundamental_score": float(row.get("fundamental_score", 50.0)),
             "sentiment_score": float(row.get("sentiment_score", 50.0)),
             "surveyor_score": float(row.get("surveyor_score", 50.0)),
+            "horizon_score": round(c["horizon_score"], 2),
             "close": round(close_val, 2),
             "vol_20d_pct": round(vol_20d * 100.0, 2) if vol_20d is not None else None,
             "target_weight_pct": round(target_w * 100.0, 2),
@@ -693,10 +747,24 @@ def _build_allocation_payload(
             }
         )
 
+    selected_proj = _compute_horizon_projection(
+        capital, allocations, market_stats, clamped_horizon
+    )
     projections = {
         "days_10": _compute_horizon_projection(capital, allocations, market_stats, 10),
         "days_20": _compute_horizon_projection(capital, allocations, market_stats, 20),
+        "horizon_projection": {
+            "days": clamped_horizon,
+            "risk_profile": _horizon_risk_profile(clamped_horizon),
+            **selected_proj,
+        },
     }
+
+    notice = (
+        None
+        if allocations
+        else "No affordable stocks with positive expected return at this capital — 100% held in Money on Hold."
+    )
 
     return {
         "nifty_regime": nifty_regime,
@@ -709,6 +777,8 @@ def _build_allocation_payload(
         "money_on_hold": money_on_hold,
         "cash": money_on_hold,
         "mode": mode,
+        "horizon": clamped_horizon,
+        "notice": notice,
         "allocations": allocations,
         "all_signals": all_signals,
         "projections": projections,
@@ -717,16 +787,30 @@ def _build_allocation_payload(
 
 
 async def background_refresh_loop() -> None:
-    """Periodically fetch fresh prices, news, and FinBERT/SVM signals in background."""
+    """Run 3-minute live refreshes during NSE hours and one post-close sync afterward."""
+    global post_close_synced
     while True:
+        sleep_seconds = CLOSED_MARKET_SLEEP_SECONDS
         try:
-            async with refresh_lock:
-                await asyncio.to_thread(run_full_refresh)
+            if is_nse_market_open():
+                sleep_seconds = REFRESH_INTERVAL_SECONDS
+                with _STATUS_LOCK:
+                    post_close_synced = False
+                async with refresh_lock:
+                    await asyncio.to_thread(run_full_refresh)
+            else:
+                with _STATUS_LOCK:
+                    already_synced = post_close_synced
+                if not already_synced:
+                    async with refresh_lock:
+                        await asyncio.to_thread(run_full_refresh)
+                    with _STATUS_LOCK:
+                        post_close_synced = True
         except asyncio.CancelledError:
             raise
         except Exception as exc:
             logger.warning("Background market refresh failed: %s", exc)
-        await asyncio.sleep(REFRESH_INTERVAL_SECONDS)
+        await asyncio.sleep(sleep_seconds)
 
 
 @asynccontextmanager
@@ -757,14 +841,18 @@ def serve_frontend() -> FileResponse:
 
 @app.get("/api/status")
 def get_refresh_status() -> dict[str, Any]:
-    """Return latest refresh timestamp, in-progress state, and polling interval."""
+    """Return latest refresh timestamp, market-hours status, and polling interval."""
+    market_open = is_nse_market_open()
     with _STATUS_LOCK:
         updated_at = _REFRESH_STATUS["updated_at"]
         is_refreshing = bool(_REFRESH_STATUS["is_refreshing"])
+        paused = (not market_open) and post_close_synced
     return {
         "updated_at": updated_at,
         "is_refreshing": is_refreshing,
         "interval_seconds": REFRESH_INTERVAL_SECONDS,
+        "market_open": market_open,
+        "auto_sync_paused": paused,
     }
 
 
@@ -787,7 +875,14 @@ async def refresh_signals() -> dict[str, Any]:
 def allocate_portfolio(
     capital: float = Query(100000.0, ge=0.0),
     mode: AllocationMode = Query("optimal"),
+    horizon: int = Query(DEFAULT_HORIZON_DAYS),
 ) -> dict[str, Any]:
-    """Calculate instant portfolio share allocations and 10d/20d return projections."""
+    """Calculate horizon-adapted whole-share allocations and expected return projections."""
+    clamped_horizon = max(MIN_HORIZON_DAYS, min(MAX_HORIZON_DAYS, horizon))
     cache = _ensure_cache()
-    return _build_allocation_payload(cache=cache, capital=capital, mode=mode)
+    return _build_allocation_payload(
+        cache=cache,
+        capital=capital,
+        mode=mode,
+        horizon=clamped_horizon,
+    )
