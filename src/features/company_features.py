@@ -272,16 +272,80 @@ def _score_debt_to_equity(de_pct: float) -> float:
     return 10.0
 
 
-def _is_financial_sector(info: dict[str, Any]) -> bool:
-    """Return True when sector or industry belongs to Banking/Financials."""
-    sector_text = str(info.get("sector") or "").lower()
-    industry_text = str(info.get("industry") or "").lower()
-    combined = f"{sector_text} {industry_text}"
-    return any(token in combined for token in ("bank", "financial", "lending", "insurance"))
+FINANCIAL_SECTOR_TICKERS: frozenset[str] = frozenset(
+    {
+        "HDFCBANK.NS",
+        "KOTAKBANK.NS",
+        "BAJFINANCE.NS",
+        "FEDERALBNK.NS",
+        "LICI.NS",
+    }
+)
 
 
-def score_fundamentals(info: dict[str, Any]) -> dict[str, Any]:
-    """Compute a 0-100 fundamental_score across valuation, growth, and quality."""
+def _score_pb_financial(pb: float) -> float:
+    """Score price-to-book ratio for banks, insurers, and financial services."""
+    if pb <= 0.0:
+        return 20.0
+    if pb < 1.0:
+        return 75.0 + (pb * 15.0)
+    if pb <= 3.5:
+        return 95.0 - (((pb - 1.0) / 2.5) * 10.0)
+    if pb <= 4.0:
+        return 85.0 - (((pb - 3.5) / 0.5) * 5.0)
+    return max(25.0, 80.0 - ((pb - 4.0) * 8.0))
+
+
+def _score_roe_financial(roe: float) -> float:
+    """Score return on equity for financial-sector companies targeting >= 0.14."""
+    if roe >= 0.18:
+        return 95.0
+    if roe >= 0.14:
+        return 85.0 + (((roe - 0.14) / 0.04) * 10.0)
+    if roe >= 0.06:
+        return 45.0 + (((roe - 0.06) / 0.08) * 40.0)
+    if roe >= 0.0:
+        return 25.0 + ((roe / 0.06) * 20.0)
+    return 10.0
+
+
+def _score_margin_financial(margin: float) -> float:
+    """Score net profit margin for financial-sector companies rewarding >= 0.15."""
+    if margin >= 0.22:
+        return 95.0
+    if margin >= 0.15:
+        return 85.0 + (((margin - 0.15) / 0.07) * 10.0)
+    if margin >= 0.05:
+        return 50.0 + (((margin - 0.05) / 0.10) * 35.0)
+    if margin >= 0.0:
+        return 30.0 + ((margin / 0.05) * 20.0)
+    return 10.0
+
+
+def _is_financial_sector(
+    info: dict[str, Any],
+    ticker: str | None = None,
+    sector: str | None = None,
+) -> bool:
+    """Return True when ticker, sector, or industry belongs to Banks, Insurance, or Financials."""
+    if ticker and ticker.strip().upper() in FINANCIAL_SECTOR_TICKERS:
+        return True
+    info_sector = str(info.get("sector") or "")
+    if info_sector == "Financial Services":
+        return True
+    combined = f"{info_sector} {info.get('industry') or ''} {sector or ''}".lower()
+    return any(
+        token in combined
+        for token in ("bank", "financial", "lending", "insurance")
+    )
+
+
+def score_fundamentals(
+    info: dict[str, Any],
+    ticker: str | None = None,
+    sector: str | None = None,
+) -> dict[str, Any]:
+    """Compute a 0-100 fundamental_score using sector-appropriate financial or corporate metrics."""
     if not info:
         return {
             "fundamental_score": 50.0,
@@ -290,26 +354,30 @@ def score_fundamentals(info: dict[str, Any]) -> dict[str, Any]:
             "pillar_scores": {},
         }
 
-    skip_debt = _is_financial_sector(info)
-
-    metric_specs: list[tuple[str, str, float, Any]] = [
-        ("valuation", "trailingPE", 12.0, _score_pe),
-        ("valuation", "forwardPE", 13.0, _score_pe),
-        ("valuation", "priceToBook", 10.0, _score_pb),
-        ("growth", "revenueGrowth", 15.0, _score_growth),
-        ("growth", "earningsGrowth", 15.0, _score_growth),
-        ("profitability_leverage", "profitMargins", 12.0, _score_margin),
-        ("profitability_leverage", "returnOnEquity", 13.0, _score_roe),
-    ]
-    if not skip_debt:
-        metric_specs.append(
-            ("profitability_leverage", "debtToEquity", 10.0, _score_debt_to_equity)
-        )
-
+    is_financial = _is_financial_sector(info, ticker=ticker, sector=sector)
     weighted_sum = 0.0
     total_weight = 0.0
     metrics_scored = 0
     pillar_acc: dict[str, list[tuple[float, float]]] = {}
+
+    metric_specs: list[tuple[str, str, float, Any]] = (
+        [
+            ("profitability_leverage", "returnOnEquity", 30.0, _score_roe_financial),
+            ("valuation", "priceToBook", 25.0, _score_pb_financial),
+            ("profitability_leverage", "profitMargins", 20.0, _score_margin_financial),
+        ]
+        if is_financial
+        else [
+            ("valuation", "trailingPE", 12.0, _score_pe),
+            ("valuation", "forwardPE", 13.0, _score_pe),
+            ("valuation", "priceToBook", 10.0, _score_pb),
+            ("growth", "revenueGrowth", 15.0, _score_growth),
+            ("growth", "earningsGrowth", 15.0, _score_growth),
+            ("profitability_leverage", "profitMargins", 12.0, _score_margin),
+            ("profitability_leverage", "returnOnEquity", 13.0, _score_roe),
+            ("profitability_leverage", "debtToEquity", 10.0, _score_debt_to_equity),
+        ]
+    )
 
     for pillar, key, weight, scorer in metric_specs:
         val = _to_clean_float(info.get(key))
@@ -320,6 +388,22 @@ def score_fundamentals(info: dict[str, Any]) -> dict[str, Any]:
         total_weight += weight
         metrics_scored += 1
         pillar_acc.setdefault(pillar, []).append((sub_score, weight))
+
+    if is_financial:
+        growth_vals = [
+            v
+            for v in (
+                _to_clean_float(info.get("earningsGrowth")),
+                _to_clean_float(info.get("revenueGrowth")),
+            )
+            if v is not None
+        ]
+        if growth_vals:
+            growth_score = sum(_score_growth(v) for v in growth_vals) / len(growth_vals)
+            weighted_sum += growth_score * 25.0
+            total_weight += 25.0
+            metrics_scored += len(growth_vals)
+            pillar_acc.setdefault("growth", []).append((growth_score, 25.0))
 
     fundamental_score = (
         round(weighted_sum / total_weight, 2) if total_weight > 0.0 else 50.0
@@ -335,7 +419,7 @@ def score_fundamentals(info: dict[str, Any]) -> dict[str, Any]:
 
     return {
         "fundamental_score": fundamental_score,
-        "debt_penalty_skipped": skip_debt,
+        "debt_penalty_skipped": is_financial,
         "metrics_scored": metrics_scored,
         "pillar_scores": pillar_scores,
     }

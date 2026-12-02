@@ -7,14 +7,23 @@ import csv
 import json
 import logging
 import math
+import random
 import sys
+import time
+import urllib.error
+import urllib.request
+import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote_plus
 
-import feedparser
 import requests
 import yfinance as yf
+
+try:
+    import feedparser
+except ImportError:
+    feedparser = None
 
 if __package__ in (None, ""):
     _project_root = str(Path(__file__).resolve().parents[2])
@@ -60,7 +69,11 @@ FUNDAMENTAL_KEYS: tuple[str, ...] = (
     "fiftyTwoWeekLow",
 )
 
+DEFAULT_HISTORY_START = "2018-01-01"
+AUTO_ADJUST = True
 NEWS_CSV_FIELDNAMES = ["title", "published", "link", "source"]
+RSS_FETCH_DELAY_RANGE = (1.0, 1.6)
+RSS_RATE_LIMIT_BACKOFFS = (2.0, 5.0)
 
 
 def _sanitize_json_value(value: Any) -> Any:
@@ -82,15 +95,27 @@ def _extract_source_name(entry: Any) -> str:
 
 def fetch_and_save_ohlcv(
     ticker: str,
-    period: str,
-    output_dir: Path,
+    period: str | None = None,
+    output_dir: Path | None = None,
+    start: str = DEFAULT_HISTORY_START,
 ) -> int:
-    """Fetch daily OHLCV history via yfinance and write to CSV."""
+    """Fetch auto-adjusted daily OHLCV history via yfinance and write to CSV."""
+    if output_dir is None:
+        output_dir = Path(settings.COMPANY_DATA_DIR)
     ohlcv_path = output_dir / f"{ticker}_ohlcv.csv"
     try:
-        history = yf.Ticker(ticker).history(period=period, interval="1d")
+        yf_ticker = yf.Ticker(ticker)
+        if period:
+            history = yf_ticker.history(period=period, interval="1d", auto_adjust=AUTO_ADJUST)
+        else:
+            history = yf_ticker.history(start=start, interval="1d", auto_adjust=AUTO_ADJUST)
         if history is None or history.empty:
-            logger.warning("No OHLCV rows returned for %s (period=%s).", ticker, period)
+            logger.warning(
+                "No OHLCV rows returned for %s (start=%s, period=%s).",
+                ticker,
+                start,
+                period,
+            )
             ohlcv_path.write_text("", encoding="utf-8")
             return 0
         history.to_csv(ohlcv_path)
@@ -124,6 +149,91 @@ def fetch_and_save_fundamentals(
     return fundamentals, retrieved_count
 
 
+def _parse_feedparser_entries(
+    entries: list[Any],
+    news_limit: int,
+) -> list[dict[str, str]]:
+    """Convert feedparser entry mappings into normalized company news rows."""
+    rows: list[dict[str, str]] = []
+    for entry in entries[:news_limit]:
+        cleaned_title = clean_text(entry.get("title") or "")
+        if not cleaned_title:
+            continue
+        rows.append(
+            {
+                "title": cleaned_title,
+                "published": str(
+                    entry.get("published") or entry.get("updated") or ""
+                ).strip(),
+                "link": str(entry.get("link") or "").strip(),
+                "source": _extract_source_name(entry),
+            }
+        )
+    return rows
+
+
+def _parse_rss_xml_fallback(
+    raw_xml: bytes | str,
+    news_limit: int,
+) -> list[dict[str, str]]:
+    """Extract normalized news rows from RSS XML via ElementTree when feedparser is absent."""
+    if not raw_xml or news_limit <= 0:
+        return []
+    root = ET.fromstring(raw_xml)
+    rows: list[dict[str, str]] = []
+    for item in root.findall(".//item")[:news_limit]:
+        title_el = item.find("title")
+        cleaned_title = clean_text((title_el.text if title_el is not None else "") or "")
+        if not cleaned_title:
+            continue
+        pub_el = item.find("pubDate")
+        link_el = item.find("link")
+        source_el = item.find("source")
+        rows.append(
+            {
+                "title": cleaned_title,
+                "published": str((pub_el.text if pub_el is not None else "") or "").strip(),
+                "link": str((link_el.text if link_el is not None else "") or "").strip(),
+                "source": str((source_el.text if source_el is not None else "") or "").strip(),
+            }
+        )
+    return rows
+
+
+def _fetch_rss_with_backoff(rss_url: str) -> bytes | str:
+    """Fetch RSS payload with up to two exponential-backoff retries on HTTP 429."""
+    total_attempts = len(RSS_RATE_LIMIT_BACKOFFS) + 1
+    for attempt in range(total_attempts):
+        if feedparser is not None:
+            response = requests.get(
+                rss_url,
+                headers=DEFAULT_HEADERS,
+                timeout=settings.REQUEST_TIMEOUT_SECONDS,
+            )
+            if response.status_code == 429 and attempt < len(RSS_RATE_LIMIT_BACKOFFS):
+                time.sleep(RSS_RATE_LIMIT_BACKOFFS[attempt])
+                continue
+            response.raise_for_status()
+            return (
+                response.content
+                if getattr(response, "content", None) is not None
+                else response.text
+            )
+
+        req = urllib.request.Request(rss_url, headers=DEFAULT_HEADERS)
+        try:
+            with urllib.request.urlopen(
+                req, timeout=settings.REQUEST_TIMEOUT_SECONDS
+            ) as resp:
+                return resp.read()
+        except urllib.error.HTTPError as exc:
+            if exc.code == 429 and attempt < len(RSS_RATE_LIMIT_BACKOFFS):
+                time.sleep(RSS_RATE_LIMIT_BACKOFFS[attempt])
+                continue
+            raise
+    return b""
+
+
 def fetch_and_save_company_news(
     ticker: str,
     company_name: str,
@@ -138,37 +248,21 @@ def fetch_and_save_company_news(
     )
 
     rows: list[dict[str, str]] = []
-    try:
-        response = requests.get(
-            rss_url,
-            headers=DEFAULT_HEADERS,
-            timeout=settings.REQUEST_TIMEOUT_SECONDS,
-        )
-        response.raise_for_status()
-        raw_payload = (
-            response.content
-            if getattr(response, "content", None) is not None
-            else response.text
-        )
-        parsed = feedparser.parse(raw_payload)
-        entries = parsed.get("entries", [])[:news_limit]
-
-        for entry in entries:
-            cleaned_title = clean_text(entry.get("title") or "")
-            if not cleaned_title:
-                continue
-            rows.append(
-                {
-                    "title": cleaned_title,
-                    "published": str(
-                        entry.get("published") or entry.get("updated") or ""
-                    ).strip(),
-                    "link": str(entry.get("link") or "").strip(),
-                    "source": _extract_source_name(entry),
-                }
+    if news_limit > 0:
+        try:
+            raw_payload = _fetch_rss_with_backoff(rss_url)
+            if feedparser is not None:
+                parsed = feedparser.parse(raw_payload)
+                rows = _parse_feedparser_entries(parsed.get("entries", []), news_limit)
+            else:
+                rows = _parse_rss_xml_fallback(raw_payload, news_limit)
+        except Exception as exc:
+            logger.error(
+                "Failed to fetch company news for %s (%s): %s",
+                ticker,
+                company_name,
+                exc,
             )
-    except Exception as exc:
-        logger.error("Failed to fetch company news for %s (%s): %s", ticker, company_name, exc)
 
     with news_path.open("w", encoding="utf-8", newline="") as handle:
         writer = csv.DictWriter(handle, fieldnames=NEWS_CSV_FIELDNAMES)
@@ -180,20 +274,25 @@ def fetch_and_save_company_news(
 
 def ingest_companies(
     tickers: list[str],
-    period: str,
-    news_limit: int,
-    output_dir: Path,
+    start: str = DEFAULT_HISTORY_START,
+    news_limit: int = 25,
+    output_dir: Path | None = None,
+    period: str | None = None,
 ) -> list[dict[str, Any]]:
     """Fetch OHLCV, fundamentals, and company news for all requested tickers."""
+    if output_dir is None:
+        output_dir = Path(settings.COMPANY_DATA_DIR)
     output_dir.mkdir(parents=True, exist_ok=True)
     summary_rows: list[dict[str, Any]] = []
+    normalized_tickers = [t.strip().upper() for t in tickers if t and t.strip()]
 
-    for raw_ticker in tickers:
-        ticker = raw_ticker.strip().upper()
-        if not ticker:
-            continue
-
-        ohlcv_rows = fetch_and_save_ohlcv(ticker, period=period, output_dir=output_dir)
+    for idx, ticker in enumerate(normalized_tickers):
+        ohlcv_rows = fetch_and_save_ohlcv(
+            ticker,
+            period=period,
+            output_dir=output_dir,
+            start=start,
+        )
         fundamentals, fundamentals_count = fetch_and_save_fundamentals(
             ticker, output_dir=output_dir
         )
@@ -204,6 +303,8 @@ def ingest_companies(
             or fundamentals.get("longName")
             or ticker.split(".")[0]
         )
+        if idx > 0 and news_limit > 0:
+            time.sleep(random.uniform(*RSS_FETCH_DELAY_RANGE))
         news_rows = fetch_and_save_company_news(
             ticker=ticker,
             company_name=str(company_name),
@@ -263,10 +364,16 @@ def main() -> None:
         help="Space-separated tickers (defaults to SURVEYOR_WATCHLIST keys).",
     )
     parser.add_argument(
+        "--start",
+        type=str,
+        default=DEFAULT_HISTORY_START,
+        help=f"Historical start date YYYY-MM-DD (default: {DEFAULT_HISTORY_START}).",
+    )
+    parser.add_argument(
         "--period",
         type=str,
-        default="2y",
-        help="yfinance OHLCV history period (default: 2y).",
+        default=None,
+        help="Optional yfinance period override (default: None, uses --start).",
     )
     parser.add_argument(
         "--news-limit",
@@ -288,11 +395,21 @@ def main() -> None:
 
     summary_rows = ingest_companies(
         tickers=target_tickers,
+        start=args.start,
         period=args.period,
         news_limit=args.news_limit,
         output_dir=output_dir,
     )
     print_summary_table(summary_rows, output_dir=output_dir)
+
+    if args.tickers is None:
+        nifty_rows = fetch_and_save_ohlcv(
+            "^NSEI",
+            period=args.period,
+            output_dir=output_dir,
+            start="2017-01-01",
+        )
+        print(f"\nBenchmark ^NSEI OHLCV rows saved: {nifty_rows}")
 
 
 if __name__ == "__main__":

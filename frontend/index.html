@@ -22,8 +22,9 @@
       --bull-bg: #ECFDF5;
       --bear-text: #DC2626;
       --bear-bg: #FEF2F2;
-      --neutral-text: #475569;
-      --neutral-bg: #F1F5F9;
+      --neutral-text: #B45309;
+      --neutral-bg: #FEF3C7;
+      --neutral-border: #FDE68A;
     }
 
     * {
@@ -78,6 +79,20 @@
     .brand-meta {
       font-size: 0.78rem;
       color: var(--text-secondary);
+    }
+
+    .param-badge {
+      display: inline-flex;
+      align-items: center;
+      padding: 2px 9px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--bg-page);
+      color: var(--text-secondary);
+      font-size: 0.72rem;
+      font-weight: 500;
+      letter-spacing: 0.01em;
+      white-space: nowrap;
     }
 
     .sync-pill {
@@ -769,6 +784,7 @@
     .pill-NEUTRAL {
       color: var(--neutral-text);
       background: var(--neutral-bg);
+      border: 1px solid var(--neutral-border);
     }
 
     .pill-BEARISH {
@@ -786,6 +802,7 @@
     <div class="top-bar-inner">
       <div class="brand">
         <h1 class="brand-title">Stock Sentinel</h1>
+        <span class="param-badge" id="strategy-params">126d Rolling Window · 58/42 Hysteresis · 75/25 Bull-Neutral Split</span>
         <span class="brand-meta" id="scan-timestamp">Loading market state...</span>
         <span class="sync-pill" id="sync-pill">
           <span class="sync-dot"></span>
@@ -813,7 +830,7 @@
         <div class="input-group">
           <span class="input-label-inline">Capital</span>
           <span class="currency-symbol">₹</span>
-          <input class="capital-input tabular" id="capital-input" type="number" min="0" step="1000" value="100000" required />
+          <input class="capital-input tabular" id="capital-input" type="number" min="1" step="any" value="100000" required />
         </div>
 
         <div class="segmented-control" id="mode-toggle" role="group" aria-label="Allocation Strategy">
@@ -844,11 +861,11 @@
       <div class="inline-stats">
         <div class="stat-item">
           <span class="stat-label">Deployed</span>
-          <span class="stat-val tabular" id="stat-deployed">₹0</span>
+          <span class="stat-val tabular" id="stat-deployed">₹0.00</span>
         </div>
         <div class="stat-item">
           <span class="stat-label">Money on Hold</span>
-          <span class="stat-val tabular" id="stat-cash">₹0</span>
+          <span class="stat-val tabular" id="stat-cash">₹0.00</span>
         </div>
       </div>
     </section>
@@ -900,7 +917,7 @@
         </div>
 
         <p class="projection-footnote">
-          Projections are estimates derived from historical 5-year regime drift and trailing 20-day volatility (±0.5σ scaled by √(horizon / 252)) weighted by actual deployed capital. Past behavior does not guarantee future results.
+          Projections are estimates derived from historical regime drift and trailing 20-day volatility (±0.5σ scaled by √(horizon / 252)) weighted by actual deployed capital. Past behavior does not guarantee future results.
         </p>
       </div>
     </section>
@@ -945,7 +962,7 @@
     let selectedMode = "optimal";
     let selectedHorizon = 20;
     let allocChart = null;
-    let centerDeployedText = "₹0";
+    let centerDeployedText = "₹0.00";
     let lastKnownUpdatedAt = null;
     let statusSyncInFlight = false;
     let statusPollTimer = null;
@@ -1021,7 +1038,7 @@
                 "<span class=\"legend-name\">" + escapeHtml(item.label) + "</span>" +
               "</span>" +
               "<span class=\"legend-metrics tabular\">" +
-                item.weight.toFixed(1) + "% · " + fmtInr(item.invested, true) +
+                item.weight.toFixed(1) + "% · " + fmtInr(item.invested) +
               "</span>" +
             "</li>"
           );
@@ -1066,7 +1083,7 @@
         });
       }
 
-      centerDeployedText = fmtInr(data.deployed, true);
+      centerDeployedText = fmtInr(Number(data.deployed_capital ?? data.deployed ?? 0));
       renderLegend(metaList);
 
       const canvas = document.getElementById("alloc-chart");
@@ -1163,11 +1180,14 @@
       const tbody = document.getElementById("signals-tbody");
       const sorted = [...signals].sort((a, b) => {
         if (b.invested !== a.invested) return b.invested - a.invested;
-        return b.surveyor_score - a.surveyor_score;
+        return (b.composite_score ?? b.surveyor_score) - (a.composite_score ?? a.surveyor_score);
       });
 
       tbody.innerHTML = sorted
         .map((row) => {
+          const techScore = Number(row.tech_score ?? row.technical_score ?? 50);
+          const fundScore = Number(row.fund_score ?? row.fundamental_score ?? 50);
+          const newsScore = Number(row.news_score ?? row.sentiment_score ?? 50);
           const closeText = row.close !== null ? fmtInr(row.close) : "N/A";
           const isUnallocated = Number(row.invested || 0) <= 0;
           const mutedCls = isUnallocated ? " muted-cell" : "";
@@ -1177,9 +1197,9 @@
               "<td><span class=\"ticker-symbol\">" + escapeHtml(row.ticker) + "</span>" +
               "<span class=\"ticker-company\">" + escapeHtml(row.company_name) + "</span></td>" +
               "<td><span class=\"pill-badge pill-" + escapeHtml(row.signal) + "\">" + escapeHtml(row.signal) + "</span></td>" +
-              "<td class=\"tabular\">" + row.technical_score.toFixed(1) + "</td>" +
-              "<td class=\"tabular\">" + row.fundamental_score.toFixed(1) + "</td>" +
-              "<td class=\"tabular\">" + row.sentiment_score.toFixed(1) + "</td>" +
+              "<td class=\"tabular\">" + techScore.toFixed(1) + "</td>" +
+              "<td class=\"tabular\">" + fundScore.toFixed(1) + "</td>" +
+              "<td class=\"tabular\">" + newsScore.toFixed(1) + "</td>" +
               "<td class=\"tabular\">" + closeText + "</td>" +
               "<td class=\"tabular" + mutedCls + "\">" + row.weight_pct.toFixed(2) + "%</td>" +
               "<td class=\"tabular" + mutedCls + "\">" + sharesText + "</td>" +
@@ -1250,8 +1270,12 @@
         tsEl.textContent = "Updated " + new Date(data.last_updated_utc).toLocaleString();
       }
 
-      document.getElementById("stat-deployed").textContent = fmtInr(data.deployed);
-      document.getElementById("stat-cash").textContent = fmtInr(Number(data.money_on_hold ?? data.cash ?? 0));
+      document.getElementById("stat-deployed").textContent = fmtInr(
+        Number(data.deployed_capital ?? data.deployed ?? 0)
+      );
+      document.getElementById("stat-cash").textContent = fmtInr(
+        Number(data.money_on_hold ?? data.cash ?? 0)
+      );
 
       const noticeEl = document.getElementById("alloc-notice");
       const noticeText = data.notice ? String(data.notice).trim() : "";
@@ -1306,11 +1330,11 @@
         showError("");
       }
       const capInput = document.getElementById("capital-input");
-      const capital = Number(capInput.value);
+      const capital = parseFloat(capInput.value);
 
-      if (!Number.isFinite(capital) || capital < 0) {
+      if (!Number.isFinite(capital) || capital <= 0) {
         if (!silent) {
-          showError("Enter a valid non-negative rupee capital amount.");
+          showError("Enter a valid positive rupee capital amount (minimum ₹1).");
         }
         return;
       }
@@ -1322,12 +1346,17 @@
         setLoadingOverlay(true, "Loading portfolio allocation...");
       }
       try {
-        const params = new URLSearchParams({
-          capital: String(capital),
-          mode: selectedMode,
-          horizon: String(selectedHorizon)
+        const resp = await fetch("/api/allocate", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json"
+          },
+          body: JSON.stringify({
+            capital,
+            mode: selectedMode,
+            horizon: selectedHorizon
+          })
         });
-        const resp = await fetch("/api/allocate?" + params.toString());
         if (!resp.ok) {
           throw new Error("Allocation request failed (" + resp.status + ").");
         }
@@ -1369,8 +1398,8 @@
 
           if (status.updated_at && status.updated_at !== lastKnownUpdatedAt) {
             const rawCap = document.getElementById("capital-input").value.trim();
-            const capVal = Number(rawCap);
-            if (rawCap !== "" && Number.isFinite(capVal) && capVal >= 0) {
+            const capVal = parseFloat(rawCap);
+            if (rawCap !== "" && Number.isFinite(capVal) && capVal > 0) {
               await fetchAllocation(false, true);
             }
           }

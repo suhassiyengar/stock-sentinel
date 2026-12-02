@@ -18,6 +18,7 @@ import numpy as np
 import pandas as pd
 import torch
 import yfinance as yf
+from sklearn.calibration import CalibratedClassifierCV
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import StandardScaler
 from sklearn.svm import SVC
@@ -29,6 +30,7 @@ if __package__ in (None, ""):
         sys.path.insert(0, _project_root)
 
 from config import settings
+from config.settings import BEARISH_THRESHOLD, BULLISH_THRESHOLD, SVM_ROLLING_WINDOW
 from src.features.company_features import (
     INDICATOR_KEYS,
     _to_clean_float,
@@ -41,10 +43,10 @@ DEFAULT_FINBERT_BATCH_SIZE = 16
 NIFTY_TICKER = "^NSEI"
 NIFTY_WARMUP_CALENDAR_DAYS = 365
 LABEL_BUFFER_DAYS = 20
-MAX_TRAIN_ROWS = 500
+MAX_TRAIN_ROWS = SVM_ROLLING_WINDOW
 MIN_TRAIN_ROWS = 20
-BULL_THRESHOLD = 55.0
-BEAR_THRESHOLD = 45.0
+BULL_THRESHOLD = BULLISH_THRESHOLD * 100.0
+BEAR_THRESHOLD = BEARISH_THRESHOLD * 100.0
 MAX_STOCK_WEIGHT = 0.25
 MIN_FULL_ALLOCATION_STOCKS = 4
 BEAR_REGIME_CAPITAL_CAP = 0.50
@@ -306,17 +308,24 @@ def _extract_latest_indicators(features_df: pd.DataFrame) -> dict[str, float | N
 
 
 def _build_svm_pipeline() -> Pipeline:
-    """Build standardized SVM_RBF probability classifier for 20-day direction."""
+    """Build calibrated standardized SVM_RBF probability classifier for 20-day direction."""
     return Pipeline(
         [
             ("scaler", StandardScaler()),
-            ("svm", SVC(kernel="rbf", C=0.5, probability=True, random_state=42)),
+            (
+                "svm",
+                CalibratedClassifierCV(
+                    estimator=SVC(kernel="rbf", C=0.5, random_state=42),
+                    method="sigmoid",
+                    cv=3,
+                ),
+            ),
         ]
     )
 
 
 def _apply_hysteresis_regime(scores: np.ndarray) -> str:
-    """Apply 55/45 hysteresis rule over probability trajectory returning BULL or BEAR."""
+    """Apply configured BULLISH/BEARISH hysteresis over probability trajectory returning BULL or BEAR."""
     regime = "BEAR"
     for raw_score in scores:
         score = round(float(raw_score), 2)
@@ -328,7 +337,7 @@ def _apply_hysteresis_regime(scores: np.ndarray) -> str:
 
 
 def _score_technicals_svm(features_df: pd.DataFrame) -> dict[str, Any]:
-    """Train SVM_RBF on up to 500 recent labeled rows and apply 55/45 hysteresis."""
+    """Train SVM_RBF on SVM_ROLLING_WINDOW recent labeled rows and apply hysteresis."""
     indicators = _extract_latest_indicators(features_df)
     if features_df is None or features_df.empty:
         return {
@@ -734,7 +743,9 @@ class CompanySurveyor:
                 news_df = pd.DataFrame()
 
         tech_result = _score_technicals_svm(features_df)
-        fund_result = score_fundamentals(fundamentals)
+        fund_result = score_fundamentals(
+            fundamentals, ticker=normalized_ticker, sector=sector
+        )
         sent_result = self.score_news_sentiment(news_df)
 
         technical_score = float(tech_result["technical_score"])
