@@ -6,7 +6,7 @@
   <title>Stock Sentinel — Portfolio Allocator</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.6/dist/chart.umd.min.js"></script>
   <style>
     :root {
@@ -22,9 +22,8 @@
       --bull-bg: #ECFDF5;
       --bear-text: #DC2626;
       --bear-bg: #FEF2F2;
-      --neutral-text: #B45309;
-      --neutral-bg: #FEF3C7;
-      --neutral-border: #FDE68A;
+      --neutral-text: #475569;
+      --neutral-bg: #F1F5F9;
     }
 
     * {
@@ -784,7 +783,6 @@
     .pill-NEUTRAL {
       color: var(--neutral-text);
       background: var(--neutral-bg);
-      border: 1px solid var(--neutral-border);
     }
 
     .pill-BEARISH {
@@ -795,14 +793,574 @@
     .muted-cell {
       color: var(--text-secondary);
     }
+
+    .btn-sm {
+      height: 32px;
+      padding: 0 12px;
+      font-size: 0.78rem;
+      border-radius: 7px;
+    }
+
+    .btn-store {
+      height: 38px;
+      padding: 0 14px;
+      font-size: 0.84rem;
+      border-color: #CBD5E1;
+    }
+
+    .btn-danger-ghost {
+      color: var(--bear-text);
+      border-color: #FECACA;
+    }
+
+    .btn-danger-ghost:hover:not(:disabled) {
+      background: var(--bear-bg);
+      border-color: #FCA5A5;
+    }
+
+    .stored-card {
+      padding: 22px 0 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+
+    .stored-header {
+      padding: 0 24px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+
+    .stored-title-group {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+
+    .stored-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .commit-prompt-bar {
+      display: none;
+      margin: 0 24px;
+      padding: 12px 14px;
+      border-radius: 8px;
+      border: 1px solid #BFDBFE;
+      background: #EFF6FF;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      font-size: 0.82rem;
+      color: #1E3A8A;
+    }
+
+    .commit-prompt-bar.visible {
+      display: flex;
+    }
+
+    .commit-prompt-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .trade-form-panel {
+      display: none;
+      margin: 0 24px;
+      padding: 14px 16px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--bg-page);
+    }
+
+    .trade-form-panel.visible {
+      display: block;
+    }
+
+    .trade-form-grid {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: flex-end;
+      gap: 12px;
+    }
+
+    .trade-field {
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+
+    .trade-field label {
+      font-size: 0.72rem;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--text-secondary);
+    }
+
+    .trade-field select,
+    .trade-field input {
+      height: 36px;
+      border: 1px solid var(--border);
+      border-radius: 7px;
+      background: var(--bg-surface);
+      padding: 0 10px;
+      font-family: inherit;
+      font-size: 0.84rem;
+      font-weight: 500;
+      color: var(--text-primary);
+      outline: none;
+    }
+
+    .trade-field select {
+      min-width: 220px;
+    }
+
+    .trade-field input {
+      width: 128px;
+    }
+
+    .trade-field select:focus,
+    .trade-field input:focus {
+      border-color: var(--text-primary);
+    }
+
+    .stored-kpi-grid {
+      padding: 0 24px;
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 14px;
+    }
+
+    @media (max-width: 960px) {
+      .stored-kpi-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+    }
+
+    @media (max-width: 560px) {
+      .stored-kpi-grid {
+        grid-template-columns: 1fr;
+      }
+    }
+
+    .kpi-tile {
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      background: var(--bg-page);
+      padding: 14px 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .kpi-label {
+      font-size: 0.72rem;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--text-secondary);
+    }
+
+    .kpi-value {
+      font-size: 1.2rem;
+      font-weight: 600;
+      letter-spacing: -0.02em;
+      color: var(--text-primary);
+    }
+
+    .kpi-sub {
+      font-size: 0.78rem;
+      font-weight: 500;
+      color: var(--text-secondary);
+    }
+
+    .kpi-sub.pos,
+    .val-pos {
+      color: var(--bull-text);
+    }
+
+    .kpi-sub.neg,
+    .val-neg {
+      color: var(--bear-text);
+    }
+
+    .stored-empty {
+      margin: 0 24px 8px;
+      padding: 14px 16px;
+      border-radius: 8px;
+      border: 1px dashed #CBD5E1;
+      background: var(--bg-page);
+      color: var(--text-secondary);
+      font-size: 0.84rem;
+      text-align: center;
+    }
+
+    .stored-table-wrap {
+      display: none;
+    }
+
+    .stored-table-wrap.visible {
+      display: block;
+    }
+
+    .stored-table th:nth-child(10),
+    .stored-table td:nth-child(10),
+    .stored-table th:last-child,
+    .stored-table td:last-child {
+      text-align: center;
+    }
+
+    .status-pill {
+      display: inline-block;
+      padding: 2px 9px;
+      border-radius: 999px;
+      font-size: 0.7rem;
+      font-weight: 600;
+      letter-spacing: 0.03em;
+    }
+
+    .status-HOLD {
+      color: var(--bull-text);
+      background: var(--bull-bg);
+    }
+
+    .status-ADD {
+      color: #1D4ED8;
+      background: #EFF6FF;
+    }
+
+    .status-TRIM {
+      color: #B45309;
+      background: #FEF3C7;
+    }
+
+    .status-EXIT {
+      color: var(--bear-text);
+      background: var(--bear-bg);
+    }
+
+    .remove-pos-btn {
+      width: 26px;
+      height: 26px;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      background: var(--bg-surface);
+      color: var(--text-secondary);
+      font-size: 0.95rem;
+      line-height: 1;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+    }
+
+    .remove-pos-btn:hover {
+      color: var(--bear-text);
+      background: var(--bear-bg);
+      border-color: #FECACA;
+    }
+
+    .dashboard-app {
+      opacity: 0;
+      transform: translateY(10px);
+      transition: opacity 0.75s ease, transform 0.75s ease;
+    }
+
+    .dashboard-app.visible {
+      opacity: 1;
+      transform: translateY(0);
+    }
+
+    #splash-overlay {
+      position: fixed;
+      inset: 0;
+      z-index: 9999;
+      overflow: hidden;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background:
+        radial-gradient(circle at 50% 50%, rgba(255, 255, 255, 1) 0%, rgba(255, 255, 255, 0.96) 36%, rgba(255, 255, 255, 0.56) 68%, rgba(255, 255, 255, 0) 100%),
+        radial-gradient(circle at 12% 16%, rgba(56, 189, 248, 0.22) 0%, transparent 45%),
+        radial-gradient(circle at 88% 18%, rgba(37, 99, 235, 0.18) 0%, transparent 45%),
+        radial-gradient(circle at 16% 86%, rgba(6, 182, 212, 0.20) 0%, transparent 46%),
+        radial-gradient(circle at 86% 84%, rgba(99, 102, 241, 0.16) 0%, transparent 46%),
+        #ffffff;
+      cursor: pointer;
+      user-select: none;
+      transition: opacity 0.75s cubic-bezier(0.22, 1, 0.36, 1), transform 0.75s cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    #splash-overlay.fade-out {
+      opacity: 0;
+      transform: scale(1.03);
+      pointer-events: none;
+    }
+
+    .splash-orb {
+      position: absolute;
+      border-radius: 50%;
+      filter: blur(72px);
+      pointer-events: none;
+      will-change: transform, opacity;
+    }
+
+    .splash-orb-sky {
+      width: 440px;
+      height: 440px;
+      top: -150px;
+      left: -130px;
+      background: radial-gradient(circle, rgba(56, 189, 248, 0.36) 0%, rgba(56, 189, 248, 0) 72%);
+      animation: splashOrbFloatA 7s ease-in-out infinite alternate;
+    }
+
+    .splash-orb-royal {
+      width: 420px;
+      height: 420px;
+      top: -140px;
+      right: -120px;
+      background: radial-gradient(circle, rgba(37, 99, 235, 0.28) 0%, rgba(99, 102, 241, 0.14) 50%, rgba(37, 99, 235, 0) 74%);
+      animation: splashOrbFloatB 8s ease-in-out infinite alternate;
+    }
+
+    .splash-orb-cyan {
+      width: 430px;
+      height: 430px;
+      bottom: -150px;
+      left: -110px;
+      background: radial-gradient(circle, rgba(6, 182, 212, 0.32) 0%, rgba(56, 189, 248, 0.14) 52%, rgba(6, 182, 212, 0) 74%);
+      animation: splashOrbFloatB 7.5s ease-in-out infinite alternate-reverse;
+    }
+
+    .splash-orb-indigo {
+      width: 450px;
+      height: 450px;
+      bottom: -150px;
+      right: -120px;
+      background: radial-gradient(circle, rgba(99, 102, 241, 0.24) 0%, rgba(37, 99, 235, 0.16) 50%, rgba(99, 102, 241, 0) 74%);
+      animation: splashOrbFloatA 8.5s ease-in-out infinite alternate-reverse;
+    }
+
+    .splash-center-halo {
+      position: absolute;
+      width: min(720px, 94vw);
+      height: min(440px, 72vh);
+      background: radial-gradient(ellipse at center, rgba(255, 255, 255, 1) 0%, rgba(255, 255, 255, 0.94) 52%, rgba(255, 255, 255, 0) 78%);
+      pointer-events: none;
+      z-index: 1;
+    }
+
+    .splash-stage {
+      position: relative;
+      z-index: 2;
+      display: grid;
+      place-items: center;
+      width: 100%;
+      padding: 0 24px;
+    }
+
+    .splash-emblem {
+      grid-area: 1 / 1;
+      width: 88px;
+      height: 88px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      filter: drop-shadow(0 12px 28px rgba(37, 99, 235, 0.32));
+      opacity: 0;
+      transform: scale(0.72);
+      will-change: transform, opacity, filter;
+      animation: splashEmblemIn 0.65s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+    }
+
+    .splash-emblem.is-zooming {
+      animation: splashEmblemZoom 0.85s cubic-bezier(0.4, 0, 0.2, 1) forwards;
+    }
+
+    .splash-emblem svg {
+      width: 88px;
+      height: 88px;
+      overflow: visible;
+    }
+
+    .splash-wordmark {
+      grid-area: 1 / 1;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      text-align: center;
+      opacity: 0;
+      transform: scale(0.88);
+      will-change: transform, opacity;
+    }
+
+    .splash-wordmark.is-visible {
+      animation: splashWordmarkIn 0.8s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+    }
+
+    .splash-title {
+      font-size: clamp(2.5rem, 5.2vw, 4rem);
+      font-weight: 800;
+      letter-spacing: -0.03em;
+      line-height: 1.08;
+      background: linear-gradient(120deg, #1e3a8a 0%, #2563eb 30%, #0284c7 58%, #06b6d4 80%, #4f46e5 100%);
+      background-size: 200% auto;
+      -webkit-background-clip: text;
+      background-clip: text;
+      -webkit-text-fill-color: transparent;
+      filter: drop-shadow(0 6px 20px rgba(37, 99, 235, 0.22));
+      animation: splashBlueShimmer 3.2s linear infinite;
+    }
+
+    .splash-subtitle {
+      margin-top: 10px;
+      color: #334155;
+      font-size: clamp(0.88rem, 1.4vw, 1.04rem);
+      font-weight: 500;
+      letter-spacing: 0.04em;
+    }
+
+    @keyframes splashOrbFloatA {
+      from {
+        transform: translate3d(0, 0, 0) scale(1);
+      }
+      to {
+        transform: translate3d(26px, 20px, 0) scale(1.06);
+      }
+    }
+
+    @keyframes splashOrbFloatB {
+      from {
+        transform: translate3d(0, 0, 0) scale(1);
+      }
+      to {
+        transform: translate3d(-24px, 18px, 0) scale(1.05);
+      }
+    }
+
+    @keyframes splashEmblemIn {
+      from {
+        opacity: 0;
+        transform: scale(0.72);
+      }
+      to {
+        opacity: 1;
+        transform: scale(1);
+      }
+    }
+
+    @keyframes splashEmblemZoom {
+      from {
+        opacity: 1;
+        transform: scale(1);
+        filter: blur(0px) drop-shadow(0 12px 28px rgba(37, 99, 235, 0.32));
+      }
+      to {
+        opacity: 0;
+        transform: scale(3.2);
+        filter: blur(10px) drop-shadow(0 12px 28px rgba(37, 99, 235, 0));
+      }
+    }
+
+    @keyframes splashWordmarkIn {
+      from {
+        opacity: 0;
+        transform: scale(0.88);
+      }
+      to {
+        opacity: 1;
+        transform: scale(1);
+      }
+    }
+
+    @keyframes splashBlueShimmer {
+      from {
+        background-position: 0% center;
+      }
+      to {
+        background-position: 200% center;
+      }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      .dashboard-app,
+      #splash-overlay {
+        transition: none;
+      }
+
+      .splash-orb,
+      .splash-emblem,
+      .splash-emblem.is-zooming,
+      .splash-wordmark,
+      .splash-wordmark.is-visible,
+      .splash-title {
+        animation: none;
+      }
+
+      .splash-wordmark {
+        opacity: 1;
+        transform: none;
+      }
+    }
   </style>
 </head>
 <body>
+  <div id="splash-overlay" role="dialog" aria-label="Stock Sentinel Welcome">
+    <div class="splash-orb splash-orb-sky"></div>
+    <div class="splash-orb splash-orb-royal"></div>
+    <div class="splash-orb splash-orb-cyan"></div>
+    <div class="splash-orb splash-orb-indigo"></div>
+    <div class="splash-center-halo"></div>
+    <div class="splash-stage">
+      <div class="splash-emblem" id="splash-emblem" aria-hidden="true">
+        <svg viewBox="0 0 88 88" fill="none" xmlns="http://www.w3.org/2000/svg">
+          <defs>
+            <linearGradient id="sentinelSGradTop" x1="16" y1="10" x2="72" y2="28" gradientUnits="userSpaceOnUse">
+              <stop offset="0%" stop-color="#1e3a8a" />
+              <stop offset="45%" stop-color="#2563eb" />
+              <stop offset="100%" stop-color="#06b6d4" />
+            </linearGradient>
+            <linearGradient id="sentinelSGradMid" x1="16" y1="20" x2="72" y2="68" gradientUnits="userSpaceOnUse">
+              <stop offset="0%" stop-color="#2563eb" />
+              <stop offset="50%" stop-color="#06b6d4" />
+              <stop offset="100%" stop-color="#4f46e5" />
+            </linearGradient>
+            <linearGradient id="sentinelSGradBot" x1="16" y1="62" x2="72" y2="78" gradientUnits="userSpaceOnUse">
+              <stop offset="0%" stop-color="#06b6d4" />
+              <stop offset="55%" stop-color="#2563eb" />
+              <stop offset="100%" stop-color="#1e3a8a" />
+            </linearGradient>
+          </defs>
+          <path d="M26 12H72L64 26H16L26 12Z" fill="url(#sentinelSGradTop)" />
+          <path d="M24 62H72L62 76H16L24 62Z" fill="url(#sentinelSGradBot)" />
+          <path d="M24 22L72 52L64 66L16 36L24 22Z" fill="url(#sentinelSGradMid)" />
+        </svg>
+      </div>
+      <div class="splash-wordmark" id="splash-wordmark">
+        <div class="splash-title">Stock Sentinel</div>
+        <p class="splash-subtitle">Quantitative NSE Portfolio Intelligence</p>
+      </div>
+    </div>
+  </div>
+
+  <div id="dashboard-app" class="dashboard-app">
   <header class="top-bar">
     <div class="top-bar-inner">
       <div class="brand">
         <h1 class="brand-title">Stock Sentinel</h1>
-        <span class="param-badge" id="strategy-params">126d Rolling Window · 58/42 Hysteresis · 75/25 Bull-Neutral Split</span>
+        <span class="param-badge" id="strategy-params">126d Rolling Window · 58/42 Hysteresis · ±5% Drift Band</span>
         <span class="brand-meta" id="scan-timestamp">Loading market state...</span>
         <span class="sync-pill" id="sync-pill">
           <span class="sync-dot"></span>
@@ -856,6 +1414,7 @@
         </div>
 
         <button class="btn-primary" id="allocate-btn" type="submit">Allocate</button>
+        <button class="btn-outline btn-store" id="store-alloc-btn" type="button" disabled>Store Allocation</button>
       </form>
 
       <div class="inline-stats">
@@ -922,6 +1481,101 @@
       </div>
     </section>
 
+    <section class="card stored-card" id="stored-portfolio-card">
+      <div class="stored-header">
+        <div class="stored-title-group">
+          <h2 class="card-heading">My Stored Portfolio</h2>
+          <span class="brand-meta" id="stored-updated-at">No holdings saved yet</span>
+        </div>
+        <div class="stored-actions">
+          <button class="btn-outline btn-sm" id="toggle-trade-btn" type="button">+ Log Trade</button>
+          <button class="btn-outline btn-sm btn-danger-ghost" id="clear-portfolio-btn" type="button" disabled>Clear</button>
+        </div>
+      </div>
+
+      <div class="commit-prompt-bar" id="commit-prompt-bar" role="status">
+        <span>Existing holdings found in stored portfolio. Add these shares or replace everything?</span>
+        <div class="commit-prompt-actions">
+          <button class="btn-primary btn-sm" id="commit-merge-btn" type="button">Add to Existing</button>
+          <button class="btn-outline btn-sm" id="commit-replace-btn" type="button">Replace Existing</button>
+          <button class="btn-outline btn-sm" id="commit-cancel-btn" type="button">Cancel</button>
+        </div>
+      </div>
+
+      <form class="trade-form-panel" id="log-trade-form">
+        <div class="trade-form-grid">
+          <div class="trade-field">
+            <label for="trade-ticker-select">Ticker</label>
+            <select id="trade-ticker-select" required></select>
+          </div>
+          <div class="trade-field">
+            <label for="trade-shares-input">Shares</label>
+            <input class="tabular" id="trade-shares-input" type="number" min="1" step="1" value="1" required />
+          </div>
+          <div class="trade-field">
+            <label for="trade-price-input">Avg Buy Price ₹</label>
+            <input class="tabular" id="trade-price-input" type="number" min="0.01" step="any" required />
+          </div>
+          <div class="trade-field">
+            <label for="trade-cash-input">Money on Hold ₹</label>
+            <input class="tabular" id="trade-cash-input" type="number" min="0" step="any" placeholder="Keep current" />
+          </div>
+          <button class="btn-primary btn-sm" id="save-trade-btn" type="submit">Save Position</button>
+        </div>
+      </form>
+
+      <div class="stored-kpi-grid">
+        <div class="kpi-tile">
+          <span class="kpi-label">Total Invested</span>
+          <span class="kpi-value tabular" id="stored-kpi-invested">₹0.00</span>
+          <span class="kpi-sub tabular" id="stored-kpi-count">0 active positions</span>
+        </div>
+        <div class="kpi-tile">
+          <span class="kpi-label">Current Value &amp; Return</span>
+          <span class="kpi-value tabular" id="stored-kpi-current">₹0.00</span>
+          <span class="kpi-sub tabular" id="stored-kpi-return">+₹0.00 (+0.00%)</span>
+          <span class="kpi-sub tabular" id="stored-kpi-net">Net after STT &amp; STCG: ₹0.00</span>
+        </div>
+        <div class="kpi-tile">
+          <span class="kpi-label" id="stored-kpi-exp-title">20d Expected Outlook</span>
+          <span class="kpi-value tabular" id="stored-kpi-exp-val">₹0.00</span>
+          <span class="kpi-sub tabular" id="stored-kpi-exp-ret">+₹0.00 (+0.00%)</span>
+          <span class="kpi-sub tabular" id="stored-kpi-exp-range">Range: ₹0 – ₹0</span>
+        </div>
+        <div class="kpi-tile">
+          <span class="kpi-label">Portfolio Status</span>
+          <span class="kpi-value tabular" id="stored-kpi-cash">₹0.00</span>
+          <span class="kpi-sub">Money on Hold</span>
+          <span class="kpi-sub tabular" id="stored-kpi-status">0 EXIT · 0 TRIM · 0 HOLD</span>
+        </div>
+      </div>
+
+      <div class="stored-empty" id="stored-empty-state">
+        No stored positions yet. Click Store Allocation above or + Log Trade to track your NSE portfolio.
+      </div>
+
+      <div class="table-scroll stored-table-wrap" id="stored-table-wrap">
+        <table class="stored-table">
+          <thead>
+            <tr>
+              <th>Ticker</th>
+              <th>Signal</th>
+              <th>Shares</th>
+              <th>Avg Buy ₹</th>
+              <th>Live ₹</th>
+              <th>Invested ₹</th>
+              <th>Current ₹</th>
+              <th>Return (₹ / %)</th>
+              <th id="stored-exp-col-hdr">Expected (20d)</th>
+              <th>Status</th>
+              <th></th>
+            </tr>
+          </thead>
+          <tbody id="stored-tbody"></tbody>
+        </table>
+      </div>
+    </section>
+
     <section class="card table-card">
       <div class="table-header-row">
         <h2 class="card-heading">Signal &amp; Allocation Breakdown</h2>
@@ -947,6 +1601,7 @@
     </section>
     </div>
   </main>
+  </div>
 
   <script>
     const SLICE_PALETTE = [
@@ -964,6 +1619,9 @@
     let allocChart = null;
     let centerDeployedText = "₹0.00";
     let lastKnownUpdatedAt = null;
+    let lastAllocationPayload = null;
+    let lastStoredPortfolio = null;
+    let clearConfirmTimer = null;
     let statusSyncInFlight = false;
     let statusPollTimer = null;
     let horizonDebounceTimer = null;
@@ -1278,7 +1936,12 @@
       );
 
       const noticeEl = document.getElementById("alloc-notice");
-      const noticeText = data.notice ? String(data.notice).trim() : "";
+      const deployedVal = Number(data.deployed_capital ?? data.deployed ?? 0);
+      const emptyFallback =
+        deployedVal <= 0
+          ? "No affordable BULLISH stocks at this capital — 100% held in Money on Hold."
+          : "";
+      const noticeText = (data.notice ? String(data.notice).trim() : "") || emptyFallback;
       if (noticeEl) {
         noticeEl.textContent = noticeText;
         noticeEl.classList.toggle("visible", noticeText.length > 0);
@@ -1312,6 +1975,348 @@
       );
 
       renderTable(data.all_signals);
+      lastAllocationPayload = data;
+      populateTradeTickerOptions(data.all_signals || []);
+      const storeBtn = document.getElementById("store-alloc-btn");
+      if (storeBtn) {
+        const hasAllocShares = Array.isArray(data.allocations) &&
+          data.allocations.some((item) => Number(item.shares || 0) > 0);
+        storeBtn.disabled = !hasAllocShares;
+      }
+    }
+
+    function populateTradeTickerOptions(signals) {
+      const selectEl = document.getElementById("trade-ticker-select");
+      const priceInput = document.getElementById("trade-price-input");
+      if (!selectEl || !Array.isArray(signals) || signals.length === 0) return;
+
+      const prevValue = selectEl.value;
+      selectEl.innerHTML = signals
+        .map((row) => {
+          const pxText = row.close !== null && row.close !== undefined ? " (₹" + Number(row.close).toFixed(2) + ")" : "";
+          return (
+            "<option value=\"" + escapeHtml(row.ticker) + "\" data-close=\"" + (row.close ?? "") + "\">" +
+              escapeHtml(row.ticker) + " — " + escapeHtml(row.company_name) + escapeHtml(pxText) +
+            "</option>"
+          );
+        })
+        .join("");
+
+      if (prevValue && signals.some((s) => s.ticker === prevValue)) {
+        selectEl.value = prevValue;
+      }
+      if (priceInput && !priceInput.value) {
+        syncTradePriceToSelection();
+      }
+    }
+
+    function syncTradePriceToSelection() {
+      const selectEl = document.getElementById("trade-ticker-select");
+      const priceInput = document.getElementById("trade-price-input");
+      if (!selectEl || !priceInput) return;
+      const opt = selectEl.options[selectEl.selectedIndex];
+      const rawClose = opt ? opt.getAttribute("data-close") : "";
+      if (rawClose && Number.isFinite(Number(rawClose)) && Number(rawClose) > 0) {
+        priceInput.value = Number(rawClose).toFixed(2);
+      }
+    }
+
+    function fmtSignedInr(val) {
+      const num = Number(val || 0);
+      const sign = num >= 0 ? "+" : "-";
+      return sign + fmtInr(Math.abs(num));
+    }
+
+    function fmtSignedPct(val) {
+      const num = Number(val || 0);
+      const sign = num >= 0 ? "+" : "-";
+      return sign + Math.abs(num).toFixed(2) + "%";
+    }
+
+    function renderStoredPortfolio(data) {
+      lastStoredPortfolio = data;
+      const hasPos = Boolean(data && data.has_positions && Array.isArray(data.positions) && data.positions.length > 0);
+      const hDays = Number((data && data.horizon_days) || selectedHorizon);
+
+      const updatedEl = document.getElementById("stored-updated-at");
+      if (updatedEl) {
+        updatedEl.textContent =
+          data && data.updated_at
+            ? "Saved " + new Date(data.updated_at).toLocaleString()
+            : "No holdings saved yet";
+      }
+
+      const clearBtn = document.getElementById("clear-portfolio-btn");
+      if (clearBtn) {
+        clearBtn.disabled = !hasPos && Number((data && data.money_on_hold) || 0) <= 0;
+      }
+
+      const totalInvested = Number((data && data.total_invested) || 0);
+      const totalCurrent = Number((data && data.total_current_value) || 0);
+      const moneyOnHold = Number((data && data.money_on_hold) || 0);
+      const unrealizedPnl = Number((data && data.unrealized_pnl) || 0);
+      const unrealizedPct = Number((data && data.unrealized_pnl_pct) || 0);
+      const netPnl = Number((data && data.estimated_net_pnl) || 0);
+      const expVal = Number((data && data.expected_portfolio_value) || 0);
+      const expPnl = Number((data && data.expected_pnl) || 0);
+      const expPct = Number((data && data.expected_pnl_pct) || 0);
+      const expLow = Number((data && data.expected_range_low) || 0);
+      const expHigh = Number((data && data.expected_range_high) || 0);
+      const counts = (data && data.action_counts) || {};
+      const posList = (data && data.positions) || [];
+
+      document.getElementById("stored-kpi-invested").textContent = fmtInr(totalInvested);
+      document.getElementById("stored-kpi-count").textContent =
+        posList.length + (posList.length === 1 ? " active position" : " active positions");
+
+      document.getElementById("stored-kpi-current").textContent = fmtInr(totalCurrent);
+      const retEl = document.getElementById("stored-kpi-return");
+      retEl.textContent = fmtSignedInr(unrealizedPnl) + " (" + fmtSignedPct(unrealizedPct) + ")";
+      retEl.className = "kpi-sub tabular " + (unrealizedPnl >= 0 ? "pos" : "neg");
+
+      const netEl = document.getElementById("stored-kpi-net");
+      netEl.textContent = "Net after STT & STCG: " + fmtSignedInr(netPnl);
+      netEl.className = "kpi-sub tabular " + (netPnl >= 0 ? "pos" : "neg");
+
+      document.getElementById("stored-kpi-exp-title").textContent = hDays + "d Expected Outlook";
+      document.getElementById("stored-kpi-exp-val").textContent = fmtInr(expVal);
+      const expRetEl = document.getElementById("stored-kpi-exp-ret");
+      expRetEl.textContent = fmtSignedInr(expPnl) + " (" + fmtSignedPct(expPct) + ")";
+      expRetEl.className = "kpi-sub tabular " + (expPnl >= 0 ? "pos" : "neg");
+      document.getElementById("stored-kpi-exp-range").textContent =
+        "Range: " + fmtInr(expLow, true) + " – " + fmtInr(expHigh, true);
+
+      document.getElementById("stored-kpi-cash").textContent = fmtInr(moneyOnHold);
+      const addCount = Number(counts.ADD || 0);
+      const statusText =
+        Number(counts.EXIT || 0) + " EXIT · " +
+        Number(counts.TRIM || 0) + " TRIM · " +
+        (addCount > 0 ? addCount + " ADD · " : "") +
+        Number(counts.HOLD || 0) + " HOLD";
+      document.getElementById("stored-kpi-status").textContent = statusText;
+
+      const hdrEl = document.getElementById("stored-exp-col-hdr");
+      if (hdrEl) {
+        hdrEl.textContent = "Expected (" + hDays + "d)";
+      }
+
+      const emptyEl = document.getElementById("stored-empty-state");
+      const wrapEl = document.getElementById("stored-table-wrap");
+      const tbodyEl = document.getElementById("stored-tbody");
+
+      if (!hasPos) {
+        if (emptyEl) emptyEl.style.display = "block";
+        if (wrapEl) wrapEl.classList.remove("visible");
+        if (tbodyEl) tbodyEl.innerHTML = "";
+        return;
+      }
+
+      if (emptyEl) emptyEl.style.display = "none";
+      if (wrapEl) wrapEl.classList.add("visible");
+
+      tbodyEl.innerHTML = posList
+        .map((pos) => {
+          const pnlCls = Number(pos.unrealized_pnl || 0) >= 0 ? "val-pos" : "val-neg";
+          const expCls = Number(pos.expected_pnl || 0) >= 0 ? "val-pos" : "val-neg";
+          const action = String(pos.rebalance_action || "HOLD");
+          return (
+            "<tr>" +
+              "<td><span class=\"ticker-symbol\">" + escapeHtml(pos.ticker) + "</span>" +
+              "<span class=\"ticker-company\">" + escapeHtml(pos.name) + "</span></td>" +
+              "<td><span class=\"pill-badge pill-" + escapeHtml(pos.signal) + "\">" + escapeHtml(pos.signal) + "</span></td>" +
+              "<td class=\"tabular\">" + String(Math.round(Number(pos.shares || 0))) + "</td>" +
+              "<td class=\"tabular\">" + fmtInr(pos.avg_buy_price) + "</td>" +
+              "<td class=\"tabular\">" + fmtInr(pos.close_price) + "</td>" +
+              "<td class=\"tabular\">" + fmtInr(pos.invested_value) + "</td>" +
+              "<td class=\"tabular\">" + fmtInr(pos.current_value) + "</td>" +
+              "<td class=\"tabular " + pnlCls + "\">" +
+                fmtSignedInr(pos.unrealized_pnl) + " (" + fmtSignedPct(pos.unrealized_pnl_pct) + ")" +
+              "</td>" +
+              "<td class=\"tabular " + expCls + "\">" +
+                fmtInr(pos.expected_value) + " (" + fmtSignedPct(pos.expected_pnl_pct) + ")" +
+              "</td>" +
+              "<td><span class=\"status-pill status-" + escapeHtml(action) + "\">" + escapeHtml(action) + "</span></td>" +
+              "<td><button class=\"remove-pos-btn\" type=\"button\" data-remove-ticker=\"" + escapeHtml(pos.ticker) + "\" aria-label=\"Remove " + escapeHtml(pos.ticker) + "\" title=\"Remove " + escapeHtml(pos.ticker) + "\">&times;</button></td>" +
+            "</tr>"
+          );
+        })
+        .join("");
+    }
+
+    async function fetchStoredPortfolio(silent = true) {
+      try {
+        const resp = await fetch("/api/portfolio?horizon_days=" + encodeURIComponent(selectedHorizon));
+        if (!resp.ok) {
+          throw new Error("Unable to load stored portfolio (" + resp.status + ").");
+        }
+        const payload = await resp.json();
+        renderStoredPortfolio(payload);
+      } catch (err) {
+        if (!silent) {
+          showError(err.message || "Unable to load stored portfolio.");
+        }
+      }
+    }
+
+    async function commitCurrentAllocation(mode) {
+      if (!lastAllocationPayload || !Array.isArray(lastAllocationPayload.allocations)) return;
+      const positions = lastAllocationPayload.allocations
+        .filter((item) => Number(item.shares || 0) > 0)
+        .map((item) => ({
+          ticker: item.ticker,
+          shares: Math.round(Number(item.shares)),
+          price: Number(item.close || 0)
+        }));
+      if (!positions.length) return;
+
+      const storeBtn = document.getElementById("store-alloc-btn");
+      const promptBar = document.getElementById("commit-prompt-bar");
+      if (storeBtn) storeBtn.disabled = true;
+      if (promptBar) promptBar.classList.remove("visible");
+
+      try {
+        showError("");
+        const resp = await fetch("/api/portfolio/commit", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            mode,
+            money_on_hold: Number(lastAllocationPayload.money_on_hold ?? lastAllocationPayload.cash ?? 0),
+            positions,
+            horizon_days: selectedHorizon
+          })
+        });
+        if (!resp.ok) {
+          throw new Error("Failed to store allocation (" + resp.status + ").");
+        }
+        const summary = await resp.json();
+        renderStoredPortfolio(summary);
+      } catch (err) {
+        showError(err.message || "Unable to store allocation.");
+      } finally {
+        if (storeBtn) {
+          const hasShares =
+            lastAllocationPayload &&
+            Array.isArray(lastAllocationPayload.allocations) &&
+            lastAllocationPayload.allocations.some((item) => Number(item.shares || 0) > 0);
+          storeBtn.disabled = !hasShares;
+        }
+      }
+    }
+
+    async function submitLoggedTrade(event) {
+      event.preventDefault();
+      const selectEl = document.getElementById("trade-ticker-select");
+      const sharesEl = document.getElementById("trade-shares-input");
+      const priceEl = document.getElementById("trade-price-input");
+      const cashEl = document.getElementById("trade-cash-input");
+      const saveBtn = document.getElementById("save-trade-btn");
+      const formPanel = document.getElementById("log-trade-form");
+
+      const ticker = selectEl ? selectEl.value.trim() : "";
+      const shares = sharesEl ? Math.round(parseFloat(sharesEl.value)) : 0;
+      const avgBuyPrice = priceEl ? parseFloat(priceEl.value) : 0;
+      const rawCash = cashEl ? cashEl.value.trim() : "";
+      const moneyOnHold = rawCash === "" ? null : parseFloat(rawCash);
+
+      if (!ticker || !Number.isFinite(shares) || shares < 1 || !Number.isFinite(avgBuyPrice) || avgBuyPrice <= 0) {
+        showError("Enter valid ticker, shares (>= 1), and positive average buy price.");
+        return;
+      }
+      if (moneyOnHold !== null && (!Number.isFinite(moneyOnHold) || moneyOnHold < 0)) {
+        showError("Money on Hold must be zero or positive.");
+        return;
+      }
+
+      if (saveBtn) saveBtn.disabled = true;
+      try {
+        showError("");
+        const resp = await fetch("/api/portfolio/position", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            ticker,
+            shares,
+            avg_buy_price: avgBuyPrice,
+            money_on_hold: moneyOnHold,
+            action: "merge",
+            horizon_days: selectedHorizon
+          })
+        });
+        if (!resp.ok) {
+          throw new Error("Failed to save position (" + resp.status + ").");
+        }
+        const summary = await resp.json();
+        renderStoredPortfolio(summary);
+        if (cashEl) cashEl.value = "";
+        if (sharesEl) sharesEl.value = "1";
+        if (formPanel) formPanel.classList.remove("visible");
+      } catch (err) {
+        showError(err.message || "Unable to save trade position.");
+      } finally {
+        if (saveBtn) saveBtn.disabled = false;
+      }
+    }
+
+    async function removeStoredPosition(ticker) {
+      if (!ticker) return;
+      try {
+        showError("");
+        const resp = await fetch(
+          "/api/portfolio/position/" + encodeURIComponent(ticker) + "?horizon_days=" + encodeURIComponent(selectedHorizon),
+          { method: "DELETE" }
+        );
+        if (!resp.ok) {
+          throw new Error("Failed to remove " + ticker + " (" + resp.status + ").");
+        }
+        const summary = await resp.json();
+        renderStoredPortfolio(summary);
+      } catch (err) {
+        showError(err.message || "Unable to remove position.");
+      }
+    }
+
+    async function clearAllStoredPositions() {
+      const clearBtn = document.getElementById("clear-portfolio-btn");
+      if (!clearBtn) return;
+
+      if (clearBtn.getAttribute("data-confirm") !== "yes") {
+        clearBtn.setAttribute("data-confirm", "yes");
+        clearBtn.textContent = "Confirm Clear?";
+        if (clearConfirmTimer) window.clearTimeout(clearConfirmTimer);
+        clearConfirmTimer = window.setTimeout(() => {
+          clearBtn.removeAttribute("data-confirm");
+          clearBtn.textContent = "Clear";
+        }, 3000);
+        return;
+      }
+
+      if (clearConfirmTimer) {
+        window.clearTimeout(clearConfirmTimer);
+        clearConfirmTimer = null;
+      }
+      clearBtn.removeAttribute("data-confirm");
+      clearBtn.textContent = "Clear";
+      clearBtn.disabled = true;
+
+      try {
+        showError("");
+        const resp = await fetch("/api/portfolio?horizon_days=" + encodeURIComponent(selectedHorizon), {
+          method: "DELETE"
+        });
+        if (!resp.ok) {
+          throw new Error("Failed to clear portfolio (" + resp.status + ").");
+        }
+        const summary = await resp.json();
+        renderStoredPortfolio(summary);
+      } catch (err) {
+        showError(err.message || "Unable to clear portfolio.");
+      } finally {
+        const hasAny =
+          lastStoredPortfolio &&
+          (lastStoredPortfolio.has_positions || Number(lastStoredPortfolio.money_on_hold || 0) > 0);
+        clearBtn.disabled = !hasAny;
+      }
     }
 
     function setLoadingOverlay(visible, message = "Updating portfolio...") {
@@ -1402,6 +2407,7 @@
             if (rawCap !== "" && Number.isFinite(capVal) && capVal > 0) {
               await fetchAllocation(false, true);
             }
+            await fetchStoredPortfolio(true);
           }
         }
       } catch (err) {
@@ -1426,6 +2432,7 @@
           throw new Error("Signal refresh failed (" + resp.status + ").");
         }
         await fetchAllocation(false);
+        await fetchStoredPortfolio(true);
       } catch (err) {
         showError(err.message || "Unable to refresh live signals.");
       } finally {
@@ -1461,6 +2468,7 @@
       }
       horizonDebounceTimer = window.setTimeout(() => {
         fetchAllocation(false);
+        fetchStoredPortfolio(true);
       }, HORIZON_DEBOUNCE_MS);
     });
 
@@ -1468,10 +2476,154 @@
       event.preventDefault();
       fetchAllocation(false);
     });
+
+    document.getElementById("store-alloc-btn").addEventListener("click", () => {
+      if (!lastAllocationPayload) return;
+      if (lastStoredPortfolio && lastStoredPortfolio.has_positions) {
+        const promptBar = document.getElementById("commit-prompt-bar");
+        if (promptBar) promptBar.classList.add("visible");
+        return;
+      }
+      commitCurrentAllocation("replace");
+    });
+
+    document.getElementById("commit-merge-btn").addEventListener("click", () => {
+      commitCurrentAllocation("merge");
+    });
+
+    document.getElementById("commit-replace-btn").addEventListener("click", () => {
+      commitCurrentAllocation("replace");
+    });
+
+    document.getElementById("commit-cancel-btn").addEventListener("click", () => {
+      const promptBar = document.getElementById("commit-prompt-bar");
+      if (promptBar) promptBar.classList.remove("visible");
+    });
+
+    document.getElementById("toggle-trade-btn").addEventListener("click", () => {
+      const panel = document.getElementById("log-trade-form");
+      if (!panel) return;
+      const isOpen = panel.classList.toggle("visible");
+      if (isOpen) {
+        syncTradePriceToSelection();
+      }
+    });
+
+    document.getElementById("trade-ticker-select").addEventListener("change", () => {
+      syncTradePriceToSelection();
+    });
+
+    document.getElementById("log-trade-form").addEventListener("submit", submitLoggedTrade);
+    document.getElementById("clear-portfolio-btn").addEventListener("click", clearAllStoredPositions);
+
+    document.getElementById("stored-tbody").addEventListener("click", (event) => {
+      const btn = event.target.closest("[data-remove-ticker]");
+      if (!btn) return;
+      const ticker = btn.getAttribute("data-remove-ticker");
+      removeStoredPosition(ticker);
+    });
+    function initSplashIntro() {
+      const splashEl = document.getElementById("splash-overlay");
+      const emblemEl = document.getElementById("splash-emblem");
+      const wordmarkEl = document.getElementById("splash-wordmark");
+      const appEl = document.getElementById("dashboard-app");
+      if (!appEl) return;
+      if (!splashEl) {
+        appEl.classList.add("visible");
+        return;
+      }
+
+      const prefersReducedMotion =
+        window.matchMedia &&
+        window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      let dismissed = false;
+      let emblemTimer = null;
+      let wordmarkTimer = null;
+      let autoDismissTimer = null;
+      let cleanupFallbackTimer = null;
+
+      function hideSplashElement() {
+        splashEl.style.display = "none";
+      }
+
+      function clearIntroTimers() {
+        if (emblemTimer) {
+          window.clearTimeout(emblemTimer);
+          emblemTimer = null;
+        }
+        if (wordmarkTimer) {
+          window.clearTimeout(wordmarkTimer);
+          wordmarkTimer = null;
+        }
+        if (autoDismissTimer) {
+          window.clearTimeout(autoDismissTimer);
+          autoDismissTimer = null;
+        }
+      }
+
+      function dismissSplash() {
+        if (dismissed) return;
+        dismissed = true;
+        clearIntroTimers();
+        splashEl.removeEventListener("click", dismissSplash);
+        window.removeEventListener("keydown", onKeyDismiss);
+
+        appEl.classList.add("visible");
+        if (prefersReducedMotion) {
+          hideSplashElement();
+          return;
+        }
+
+        splashEl.classList.add("fade-out");
+        const onTransitionEnd = (event) => {
+          if (event.target === splashEl && event.propertyName === "opacity") {
+            splashEl.removeEventListener("transitionend", onTransitionEnd);
+            if (cleanupFallbackTimer) {
+              window.clearTimeout(cleanupFallbackTimer);
+              cleanupFallbackTimer = null;
+            }
+            hideSplashElement();
+          }
+        };
+        splashEl.addEventListener("transitionend", onTransitionEnd);
+        cleanupFallbackTimer = window.setTimeout(() => {
+          splashEl.removeEventListener("transitionend", onTransitionEnd);
+          hideSplashElement();
+        }, 850);
+      }
+
+      function onKeyDismiss() {
+        dismissSplash();
+      }
+
+      if (prefersReducedMotion) {
+        dismissSplash();
+        return;
+      }
+
+      splashEl.addEventListener("click", dismissSplash);
+      window.addEventListener("keydown", onKeyDismiss, { once: true });
+
+      emblemTimer = window.setTimeout(() => {
+        if (emblemEl && !dismissed) {
+          emblemEl.classList.add("is-zooming");
+        }
+      }, 950);
+
+      wordmarkTimer = window.setTimeout(() => {
+        if (wordmarkEl && !dismissed) {
+          wordmarkEl.classList.add("is-visible");
+        }
+      }, 1200);
+
+      autoDismissTimer = window.setTimeout(dismissSplash, 3200);
+    }
+
     document.getElementById("refresh-btn").addEventListener("click", refreshSignals);
     window.addEventListener("DOMContentLoaded", async () => {
+      initSplashIntro();
       updateHorizonControl(selectedHorizon);
-      await fetchAllocation(true);
+      await Promise.all([fetchAllocation(true), fetchStoredPortfolio(true)]);
       await pollStatus();
     });
   </script>

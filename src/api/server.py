@@ -28,12 +28,8 @@ if __package__ in (None, ""):
 
 from config import settings
 from config.settings import (
-    BULL_CORE_ALLOCATION,
     MAX_SECTOR_WEIGHT,
     MIN_REBALANCE_TURNOVER,
-    NEUTRAL_MIN_COMPOSITE_SCORE,
-    NEUTRAL_MIN_FUND_SCORE,
-    NEUTRAL_SATELLITE_ALLOCATION,
     REBALANCE_DRIFT_BAND,
 )
 from src.features.company_features import FINANCIAL_SECTOR_TICKERS, _to_clean_float
@@ -59,6 +55,9 @@ logger = logging.getLogger(__name__)
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 FRONTEND_HTML_PATH = PROJECT_ROOT / "frontend" / "index.html"
 SIGNALS_JSON_PATH = PROJECT_ROOT / settings.CLEANED_DATA_DIR / "surveyor_signals.json"
+STORED_PORTFOLIO_PATH = PROJECT_ROOT / "data" / "stored_portfolio.json"
+DELIVERY_SELL_STT_RATE = 0.001
+STCG_TAX_RATE = 0.20
 MIN_SELECTED_STOCKS = 3
 OPTIMAL_MAX_STOCK_WEIGHT = 0.40
 MIN_HORIZON_DAYS = 5
@@ -77,6 +76,7 @@ _CACHE_LOCK = threading.Lock()
 _STATUS_LOCK = threading.Lock()
 _SURVEYOR_INIT_LOCK = threading.Lock()
 _FULL_REFRESH_THREAD_LOCK = threading.Lock()
+_PORTFOLIO_LOCK = threading.Lock()
 _SCAN_CACHE: dict[str, Any] = {}
 _SURVEYOR_SINGLETON: CompanySurveyor | None = None
 post_close_synced = False
@@ -466,6 +466,19 @@ def _canonical_sector(ticker: str, raw_sector: str | None) -> str:
     return clean_sector or "Unknown"
 
 
+def _sector_rupee_limit(
+    deployable_capital: float,
+    min_sector_price: float | None,
+) -> float:
+    """Compute continuous sector rupee ceiling allowing the cheapest affordable pick."""
+    base_cap = MAX_SECTOR_WEIGHT * deployable_capital
+    if min_sector_price is None or min_sector_price <= 0.0:
+        return base_cap
+    if deployable_capital < min_sector_price:
+        return 0.0
+    return max(base_cap, min_sector_price)
+
+
 def _compute_sector_and_stock_capped_weights(
     raw_weights: dict[str, float],
     sectors_by_ticker: dict[str, str],
@@ -519,7 +532,11 @@ def _compute_sector_and_stock_capped_weights(
                 fixed_sum = sum(weights[t] for t in members if t in locked_stocks)
                 unlocked_members = [t for t in members if t not in locked_stocks]
                 unlocked_sum = sum(weights[t] for t in unlocked_members)
-                if unlocked_members and unlocked_sum > 0.0 and fixed_sum <= sec_cap + 1e-12:
+                if (
+                    unlocked_members
+                    and unlocked_sum > 0.0
+                    and fixed_sum <= sec_cap + 1e-12
+                ):
                     target_unlocked = max(0.0, sec_cap - fixed_sum)
                     scale = target_unlocked / unlocked_sum
                     for t in unlocked_members:
@@ -559,79 +576,294 @@ def _compute_sector_and_stock_capped_weights(
     return weights
 
 
-def _effective_sector_ceiling(
+def _stock_utility(
+    q: int,
+    price: float,
+    conviction: float,
+    target_w: float,
     deployable_capital: float,
-    pool: list[dict[str, Any]],
 ) -> float:
-    """Enforce 35% sector cap above Rs 10,000 and allow at least 1 share below it."""
-    base_cap = MAX_SECTOR_WEIGHT * deployable_capital
-    if deployable_capital < 10000.0 and pool:
-        min_affordable_price = min(float(item["close"]) for item in pool)
-        return max(base_cap, min_affordable_price)
-    return base_cap
+    """Compute separable risk-adjusted utility contribution for one stock position."""
+    if deployable_capital <= 0.0:
+        return 0.0
+    actual_w = (q * price) / deployable_capital
+    diff = actual_w - target_w
+    unique_bonus = 0.04 if q > 0 else 0.0
+    return (actual_w * conviction) + unique_bonus - (0.65 * diff * diff)
 
 
-def _allocate_two_phase_shares(
-    ordered_pool: list[dict[str, Any]],
-    target_rupees_list: list[float],
+def _evaluate_allocation_utility(
+    counts: list[int],
+    prices: list[float],
+    convictions: list[float],
+    target_weights: list[float],
     deployable_capital: float,
-    sector_cap_rupees: float,
-    initial_sector_invested: dict[str, float] | None = None,
-) -> tuple[list[int], dict[str, float]]:
-    """Allocate 1 whole share per pick first, then deploy remaining cash while sharing sector caps."""
-    n = len(ordered_pool)
-    shares_list = [0] * n
-    current_invested = [0.0] * n
-    sector_invested: dict[str, float] = (
-        dict(initial_sector_invested) if initial_sector_invested is not None else {}
-    )
+) -> float:
+    """Evaluate total risk-adjusted allocation utility across integer share counts."""
+    if deployable_capital <= 0.0:
+        return 0.0
+    expected_edge = 0.0
+    unique_stocks = 0
+    weight_tracking_penalty = 0.0
+    for c, price, conv, tgt_w in zip(counts, prices, convictions, target_weights):
+        actual_w = (c * price) / deployable_capital
+        expected_edge += actual_w * conv
+        if c > 0:
+            unique_stocks += 1
+        diff = actual_w - tgt_w
+        weight_tracking_penalty += diff * diff
+    return expected_edge + (0.04 * unique_stocks) - (0.65 * weight_tracking_penalty)
+
+
+def _best_stock_utility_in_range(
+    price: float,
+    conviction: float,
+    target_w: float,
+    max_q: int,
+    deployable_capital: float,
+) -> tuple[int, float]:
+    """Return exact optimal share count and utility over [0, max_q] for one stock."""
+    best_q = 0
+    best_u = _stock_utility(0, price, conviction, target_w, deployable_capital)
+    if max_q <= 0 or deployable_capital <= 0.0 or price <= 0.0:
+        return best_q, best_u
+
+    w_star = target_w + (conviction / 1.30)
+    q_star = (w_star * deployable_capital) / price
+    candidates = {
+        max(1, min(max_q, int(math.floor(q_star)))),
+        max(1, min(max_q, int(math.ceil(q_star)))),
+    }
+    for q_cand in candidates:
+        u_cand = _stock_utility(q_cand, price, conviction, target_w, deployable_capital)
+        if u_cand > best_u + 1e-12:
+            best_u = u_cand
+            best_q = q_cand
+    return best_q, best_u
+
+
+def _greedy_warm_start_shares(
+    prices: list[float],
+    convictions: list[float],
+    target_weights: list[float],
+    sector_ids: list[int],
+    sector_limits: list[float],
+    deployable_capital: float,
+) -> list[int]:
+    """Compute single-pass greedy round-robin and target-weight fill warm start."""
+    n = len(prices)
+    num_sectors = len(sector_limits)
+    counts = [0] * n
     if n == 0 or deployable_capital <= 0.0:
-        return shares_list, sector_invested
+        return counts
 
-    remaining_cash = deployable_capital
+    best_counts = [0] * n
+    best_utility = _evaluate_allocation_utility(
+        best_counts, prices, convictions, target_weights, deployable_capital
+    )
 
-    for idx, item in enumerate(ordered_pool):
-        close_price = item["close"]
-        sec = item["canonical_sector"]
-        cur_sec_spend = sector_invested.get(sec, 0.0)
+    invested = [0.0] * n
+    sector_spent = [0.0] * num_sectors
+    target_rupees = [deployable_capital * w for w in target_weights]
+    rem_cash = deployable_capital
+
+    for idx in range(n):
+        price = prices[idx]
+        sec = sector_ids[idx]
         if (
-            target_rupees_list[idx] > 0.0
-            and close_price <= remaining_cash + 1e-9
-            and cur_sec_spend + close_price <= sector_cap_rupees + 1e-9
+            price <= rem_cash + 1e-9
+            and sector_spent[sec] + price <= sector_limits[sec] + 1e-9
         ):
-            shares_list[idx] = 1
-            current_invested[idx] = close_price
-            sector_invested[sec] = cur_sec_spend + close_price
-            remaining_cash = max(0.0, deployable_capital - sum(current_invested))
+            counts[idx] = 1
+            invested[idx] = price
+            sector_spent[sec] += price
+            rem_cash = max(0.0, deployable_capital - sum(invested))
 
-    while remaining_cash > 0.0:
+    u_pass1 = _evaluate_allocation_utility(
+        counts, prices, convictions, target_weights, deployable_capital
+    )
+    if u_pass1 > best_utility + 1e-12:
+        best_utility = u_pass1
+        best_counts = counts[:]
+
+    while rem_cash > 0.0:
         affordable = [
             idx
-            for idx, item in enumerate(ordered_pool)
-            if item["close"] <= remaining_cash + 1e-9
-            and current_invested[idx] + item["close"] <= target_rupees_list[idx] + 1e-9
-            and sector_invested.get(item["canonical_sector"], 0.0) + item["close"]
-            <= sector_cap_rupees + 1e-9
+            for idx in range(n)
+            if prices[idx] <= rem_cash + 1e-9
+            and invested[idx] + prices[idx] <= target_rupees[idx] + 1e-9
+            and sector_spent[sector_ids[idx]] + prices[idx] <= sector_limits[sector_ids[idx]] + 1e-9
         ]
         if not affordable:
             break
-
-        chosen_idx = max(
+        chosen = max(
             affordable,
-            key=lambda idx: (
-                target_rupees_list[idx] - current_invested[idx],
-                ordered_pool[idx]["conviction"],
-            ),
+            key=lambda idx: (target_rupees[idx] - invested[idx], convictions[idx]),
+        )
+        counts[chosen] += 1
+        invested[chosen] += prices[chosen]
+        sector_spent[sector_ids[chosen]] += prices[chosen]
+        rem_cash = max(0.0, deployable_capital - sum(invested))
+
+    u_pass2 = _evaluate_allocation_utility(
+        counts, prices, convictions, target_weights, deployable_capital
+    )
+    if u_pass2 > best_utility + 1e-12:
+        best_counts = counts[:]
+
+    return best_counts
+
+
+def _allocate_bullish_dfs_bnb(
+    ordered_pool: list[dict[str, Any]],
+    target_weights_in_deployable: list[float],
+    deployable_capital: float,
+    sector_limits_by_sector: dict[str, float],
+    max_nodes: int = 15000,
+) -> list[int]:
+    """Optimize whole-share allocation across BULLISH picks via warm-started DFS + B&B."""
+    n = len(ordered_pool)
+    if n == 0 or deployable_capital <= 0.0:
+        return [0] * n
+
+    prices = [float(item["close"]) for item in ordered_pool]
+    convictions = [max(0.0, float(item["conviction"])) for item in ordered_pool]
+
+    sector_to_id: dict[str, int] = {}
+    sector_ids: list[int] = []
+    sector_limits: list[float] = []
+    for item in ordered_pool:
+        sec = str(item["canonical_sector"])
+        if sec not in sector_to_id:
+            sector_to_id[sec] = len(sector_to_id)
+            sector_limits.append(
+                float(sector_limits_by_sector.get(sec, MAX_SECTOR_WEIGHT * deployable_capital))
+            )
+        sector_ids.append(sector_to_id[sec])
+
+    best_counts = _greedy_warm_start_shares(
+        prices=prices,
+        convictions=convictions,
+        target_weights=target_weights_in_deployable,
+        sector_ids=sector_ids,
+        sector_limits=sector_limits,
+        deployable_capital=deployable_capital,
+    )
+    best_utility = _evaluate_allocation_utility(
+        best_counts, prices, convictions, target_weights_in_deployable, deployable_capital
+    )
+
+    unconstrained_best_u: list[float] = []
+    for idx in range(n):
+        head0 = min(deployable_capital, sector_limits[sector_ids[idx]])
+        max_q0 = int(math.floor((head0 + 1e-9) / prices[idx])) if prices[idx] > 0.0 else 0
+        _, u0 = _best_stock_utility_in_range(
+            prices[idx],
+            convictions[idx],
+            target_weights_in_deployable[idx],
+            max_q0,
+            deployable_capital,
+        )
+        unconstrained_best_u.append(u0)
+
+    suffix_const_ub = [0.0] * (n + 1)
+    for idx in range(n - 1, -1, -1):
+        suffix_const_ub[idx] = suffix_const_ub[idx + 1] + unconstrained_best_u[idx]
+
+    cur_counts = [0] * n
+    sec_rem = list(sector_limits)
+    nodes_visited = 0
+
+    def dfs(idx: int, rem_cash: float, utility_pref: float) -> None:
+        nonlocal best_counts, best_utility, nodes_visited
+        if nodes_visited >= max_nodes:
+            return
+        nodes_visited += 1
+
+        if idx == n - 1:
+            p_last = prices[idx]
+            s_last = sector_ids[idx]
+            headroom_last = rem_cash if rem_cash < sec_rem[s_last] else sec_rem[s_last]
+            max_q_last = (
+                int(math.floor((headroom_last + 1e-9) / p_last)) if p_last > 0.0 else 0
+            )
+            local_best_q, local_best_u = _best_stock_utility_in_range(
+                p_last,
+                convictions[idx],
+                target_weights_in_deployable[idx],
+                max_q_last,
+                deployable_capital,
+            )
+            total_u = utility_pref + local_best_u
+            if total_u > best_utility + 1e-12:
+                best_utility = total_u
+                next_best = cur_counts[:]
+                next_best[idx] = local_best_q
+                best_counts = next_best
+            return
+
+        suffix_ub = 0.0
+        for j in range(idx, n):
+            p_j = prices[j]
+            s_j = sector_ids[j]
+            headroom_j = rem_cash if rem_cash < sec_rem[s_j] else sec_rem[s_j]
+            max_q_j = int(math.floor((headroom_j + 1e-9) / p_j)) if p_j > 0.0 else 0
+            _, u_j_max = _best_stock_utility_in_range(
+                p_j,
+                convictions[j],
+                target_weights_in_deployable[j],
+                max_q_j,
+                deployable_capital,
+            )
+            suffix_ub += u_j_max
+
+        if utility_pref + suffix_ub <= best_utility + 1e-12:
+            return
+
+        p_here = prices[idx]
+        s_here = sector_ids[idx]
+        c_here = convictions[idx]
+        w_here = target_weights_in_deployable[idx]
+        headroom_here = rem_cash if rem_cash < sec_rem[s_here] else sec_rem[s_here]
+        max_q_here = (
+            int(math.floor((headroom_here + 1e-9) / p_here)) if p_here > 0.0 else 0
         )
 
-        added_price = ordered_pool[chosen_idx]["close"]
-        sec = ordered_pool[chosen_idx]["canonical_sector"]
-        shares_list[chosen_idx] += 1
-        current_invested[chosen_idx] += added_price
-        sector_invested[sec] = sector_invested.get(sec, 0.0) + added_price
-        remaining_cash = max(0.0, deployable_capital - sum(current_invested))
+        q_target = (
+            int(round((w_here * deployable_capital) / p_here)) if p_here > 0.0 else 0
+        )
+        q_center = max(0, min(max_q_here, q_target))
 
-    return shares_list, sector_invested
+        q_order = [q_center]
+        max_offset = max(q_center, max_q_here - q_center)
+        for offset in range(1, max_offset + 1):
+            if q_center + offset <= max_q_here:
+                q_order.append(q_center + offset)
+            if q_center - offset >= 0:
+                q_order.append(q_center - offset)
+
+        suffix_after = suffix_const_ub[idx + 1]
+        for q_here in q_order:
+            if nodes_visited >= max_nodes:
+                return
+            u_here = _stock_utility(
+                q_here, p_here, c_here, w_here, deployable_capital
+            )
+            if utility_pref + u_here + suffix_after <= best_utility + 1e-12:
+                continue
+            spent_here = q_here * p_here
+            cur_counts[idx] = q_here
+            sec_rem[s_here] -= spent_here
+            dfs(
+                idx=idx + 1,
+                rem_cash=rem_cash - spent_here,
+                utility_pref=utility_pref + u_here,
+            )
+            sec_rem[s_here] += spent_here
+            cur_counts[idx] = 0
+
+    dfs(idx=0, rem_cash=deployable_capital, utility_pref=0.0)
+    return best_counts
 
 
 def _extract_pillar_scores(row: dict[str, Any]) -> dict[str, float]:
@@ -658,7 +890,7 @@ def _build_allocation_payload(
     mode: AllocationMode,
     horizon: int = DEFAULT_HORIZON_DAYS,
 ) -> dict[str, Any]:
-    """Compute horizon-adaptive 2-phase whole-share allocation with sector and macro caps."""
+    """Compute horizon-adaptive BULLISH allocation via warm-started DFS + B&B solver."""
     exact_capital = float(capital)
     clamped_horizon = max(MIN_HORIZON_DAYS, min(MAX_HORIZON_DAYS, int(horizon)))
     t = (clamped_horizon - MIN_HORIZON_DAYS) / float(
@@ -680,15 +912,9 @@ def _build_allocation_payload(
 
     bullish_candidates: list[dict[str, Any]] = []
     positive_expectancy: list[dict[str, Any]] = []
-    neutral_candidates: list[dict[str, Any]] = []
 
     for row in results:
-        sig = str(row.get("signal", "NEUTRAL"))
-        if sig == "BULLISH":
-            tier_label = "Core"
-        elif mode == "optimal" and sig == "NEUTRAL":
-            tier_label = "Satellite"
-        else:
+        if row.get("signal") != "BULLISH":
             continue
 
         ticker = str(row["ticker"])
@@ -708,7 +934,6 @@ def _build_allocation_payload(
         tech_score = float(row.get("technical_score", 50.0))
         fund_score = float(row.get("fundamental_score", 50.0))
         news_score = float(row.get("sentiment_score", 50.0))
-        composite_score = float(row.get("surveyor_score", 50.0))
         horizon_score = (w_tech * tech_score) + (w_fund * fund_score) + (w_news * news_score)
         exp_ret_10d = _probability_weighted_return(
             stats=stats,
@@ -739,7 +964,6 @@ def _build_allocation_payload(
         candidate = {
             "row": row,
             "ticker": ticker,
-            "tier": tier_label,
             "close": close_price,
             "vol_20d": clean_vol,
             "horizon_score": horizon_score,
@@ -748,167 +972,76 @@ def _build_allocation_payload(
             "canonical_sector": _canonical_sector(ticker, row.get("sector")),
         }
 
-        if sig == "BULLISH":
-            bullish_candidates.append(candidate)
-            if exp_ret_h > 0.0 and exp_ret_10d > 0.0 and exp_ret_20d > 0.0:
-                positive_expectancy.append(candidate)
-        else:
-            quality_ok = (
-                fund_score >= NEUTRAL_MIN_FUND_SCORE
-                or composite_score >= NEUTRAL_MIN_COMPOSITE_SCORE
-            )
-            if exp_ret_h > 0.0 and quality_ok:
-                neutral_candidates.append(candidate)
+        bullish_candidates.append(candidate)
+        if exp_ret_h > 0.0 and exp_ret_10d > 0.0 and exp_ret_20d > 0.0:
+            positive_expectancy.append(candidate)
 
     if positive_expectancy:
-        tier1_qualifying = positive_expectancy
-        tier1_qualifying.sort(key=lambda c: c["conviction"], reverse=True)
+        qualifying = positive_expectancy
+        qualifying.sort(key=lambda c: c["conviction"], reverse=True)
     else:
-        tier1_qualifying = bullish_candidates
-        tier1_qualifying.sort(
+        qualifying = bullish_candidates
+        qualifying.sort(
             key=lambda c: (c["horizon_score"], c["conviction"]), reverse=True
         )
 
-    tier2_qualifying = sorted(
-        neutral_candidates, key=lambda c: c["conviction"], reverse=True
+    target_weights: dict[str, float] = {}
+    sleeve_weights: dict[str, float] = {}
+    sector_limits: dict[str, float] = {}
+    if qualifying and exact_capital > 0.0 and deployable_capital > 0.0:
+        sector_min_prices: dict[str, float] = {}
+        for c in qualifying:
+            sec = c["canonical_sector"]
+            price_val = float(c["close"])
+            if sec not in sector_min_prices or price_val < sector_min_prices[sec]:
+                sector_min_prices[sec] = price_val
+
+        sector_limits = {
+            sec: _sector_rupee_limit(deployable_capital, min_p)
+            for sec, min_p in sector_min_prices.items()
+        }
+        sector_caps_by_sector = {
+            sec: min(1.0, limit / deployable_capital)
+            for sec, limit in sector_limits.items()
+        }
+
+        sectors_map = {c["ticker"]: c["canonical_sector"] for c in qualifying}
+        if mode == "optimal":
+            raw_scores = {c["ticker"]: c["conviction"] for c in qualifying}
+            max_stock_w = OPTIMAL_MAX_STOCK_WEIGHT
+        else:
+            raw_scores = {c["ticker"]: 1.0 for c in qualifying}
+            max_stock_w = MAX_STOCK_WEIGHT
+
+        sleeve_weights = _compute_sector_and_stock_capped_weights(
+            raw_weights=raw_scores,
+            sectors_by_ticker=sectors_map,
+            max_stock_weight=max_stock_w,
+            max_sector_weight=MAX_SECTOR_WEIGHT,
+            sector_caps_by_sector=sector_caps_by_sector,
+        )
+        target_weights = {
+            t_sym: w * cap_factor for t_sym, w in sleeve_weights.items()
+        }
+
+    ordered_pool = sorted(
+        qualifying,
+        key=lambda c: (
+            target_weights.get(c["ticker"], 0.0),
+            c["conviction"],
+        ),
+        reverse=True,
     )
 
-    target_weights: dict[str, float] = {}
-    ordered_pool: list[dict[str, Any]] = []
-    shares_list: list[int] = []
-
-    if exact_capital > 0.0 and deployable_capital > 0.0:
-        max_stock_w = OPTIMAL_MAX_STOCK_WEIGHT if mode == "optimal" else MAX_STOCK_WEIGHT
-        has_t1 = bool(tier1_qualifying)
-        has_t2 = (mode == "optimal") and bool(tier2_qualifying)
-
-        if has_t1:
-            tier1_budget = (
-                deployable_capital * BULL_CORE_ALLOCATION
-                if has_t2
-                else deployable_capital
-            )
-        else:
-            tier1_budget = 0.0
-
-        tier1_sector_cap = _effective_sector_ceiling(deployable_capital, tier1_qualifying)
-        sector_invested: dict[str, float] = {}
-        tier1_spent = 0.0
-
-        if has_t1 and tier1_budget > 0.0:
-            t1_sectors = {c["ticker"]: c["canonical_sector"] for c in tier1_qualifying}
-            t1_raw = (
-                {c["ticker"]: c["conviction"] for c in tier1_qualifying}
-                if mode == "optimal"
-                else {c["ticker"]: 1.0 for c in tier1_qualifying}
-            )
-            t1_stock_cap = min(1.0, (max_stock_w * deployable_capital) / tier1_budget)
-            t1_sector_frac = min(1.0, tier1_sector_cap / tier1_budget)
-            t1_weights = _compute_sector_and_stock_capped_weights(
-                raw_weights=t1_raw,
-                sectors_by_ticker=t1_sectors,
-                max_stock_weight=t1_stock_cap,
-                max_sector_weight=t1_sector_frac,
-            )
-            t1_target_rupees: dict[str, float] = {}
-            for c in tier1_qualifying:
-                t_sym = c["ticker"]
-                rupees = tier1_budget * t1_weights.get(t_sym, 0.0)
-                t1_target_rupees[t_sym] = rupees
-                target_weights[t_sym] = rupees / exact_capital
-
-            t1_ordered = sorted(
-                tier1_qualifying,
-                key=lambda c: (target_weights.get(c["ticker"], 0.0), c["conviction"]),
-                reverse=True,
-            )
-            t1_shares, sector_invested = _allocate_two_phase_shares(
-                ordered_pool=t1_ordered,
-                target_rupees_list=[t1_target_rupees[c["ticker"]] for c in t1_ordered],
-                deployable_capital=tier1_budget,
-                sector_cap_rupees=tier1_sector_cap,
-            )
-            tier1_spent = sum(
-                qty * c["close"] for c, qty in zip(t1_ordered, t1_shares)
-            )
-            ordered_pool.extend(t1_ordered)
-            shares_list.extend(t1_shares)
-
-        if has_t2:
-            if has_t1:
-                nominal_sat = deployable_capital * NEUTRAL_SATELLITE_ALLOCATION
-                t1_overflow = max(0.0, tier1_budget - tier1_spent)
-                tier2_budget = min(
-                    max(0.0, deployable_capital - tier1_spent),
-                    nominal_sat + t1_overflow,
-                )
-            else:
-                tier2_budget = deployable_capital
-
-            tier2_sector_cap = _effective_sector_ceiling(
-                deployable_capital, tier1_qualifying + tier2_qualifying
-            )
-            if tier2_budget > 0.0:
-                t2_buyable = [
-                    c
-                    for c in tier2_qualifying
-                    if c["close"] <= tier2_budget + 1e-9
-                    and sector_invested.get(c["canonical_sector"], 0.0) + c["close"]
-                    <= tier2_sector_cap + 1e-9
-                ]
-                t2_weights: dict[str, float] = {}
-                if t2_buyable:
-                    t2_sectors = {
-                        c["ticker"]: c["canonical_sector"] for c in t2_buyable
-                    }
-                    t2_raw = {c["ticker"]: c["conviction"] for c in t2_buyable}
-                    t2_sector_caps = {
-                        sec: min(
-                            1.0,
-                            max(0.0, tier2_sector_cap - sector_invested.get(sec, 0.0))
-                            / tier2_budget,
-                        )
-                        for sec in set(t2_sectors.values())
-                    }
-                    t2_stock_cap = min(
-                        1.0, (max_stock_w * deployable_capital) / tier2_budget
-                    )
-                    t2_weights = _compute_sector_and_stock_capped_weights(
-                        raw_weights=t2_raw,
-                        sectors_by_ticker=t2_sectors,
-                        max_stock_weight=t2_stock_cap,
-                        max_sector_weight=min(1.0, tier2_sector_cap / tier2_budget),
-                        sector_caps_by_sector=t2_sector_caps,
-                    )
-                t2_target_rupees: dict[str, float] = {}
-                for c in tier2_qualifying:
-                    t_sym = c["ticker"]
-                    rupees = tier2_budget * t2_weights.get(t_sym, 0.0)
-                    t2_target_rupees[t_sym] = rupees
-                    target_weights[t_sym] = rupees / exact_capital
-
-                t2_ordered = sorted(
-                    tier2_qualifying,
-                    key=lambda c: (
-                        target_weights.get(c["ticker"], 0.0),
-                        c["conviction"],
-                    ),
-                    reverse=True,
-                )
-                t2_shares, sector_invested = _allocate_two_phase_shares(
-                    ordered_pool=t2_ordered,
-                    target_rupees_list=[t2_target_rupees[c["ticker"]] for c in t2_ordered],
-                    deployable_capital=tier2_budget,
-                    sector_cap_rupees=tier2_sector_cap,
-                    initial_sector_invested=sector_invested,
-                )
-                ordered_pool.extend(t2_ordered)
-                shares_list.extend(t2_shares)
-            else:
-                for c in tier2_qualifying:
-                    target_weights[c["ticker"]] = 0.0
-                    ordered_pool.append(c)
-                    shares_list.append(0)
+    target_weights_deployable = [
+        sleeve_weights.get(c["ticker"], 0.0) for c in ordered_pool
+    ]
+    shares_list = _allocate_bullish_dfs_bnb(
+        ordered_pool=ordered_pool,
+        target_weights_in_deployable=target_weights_deployable,
+        deployable_capital=deployable_capital,
+        sector_limits_by_sector=sector_limits,
+    )
 
     allocations: list[dict[str, Any]] = []
     alloc_by_ticker: dict[str, dict[str, Any]] = {}
@@ -930,7 +1063,6 @@ def _build_allocation_payload(
             "sector": str(row.get("sector", "Unknown")),
             "canonical_sector": c["canonical_sector"],
             "signal": str(row.get("signal", "NEUTRAL")),
-            "tier": c["tier"],
             **_extract_pillar_scores(row),
             "technical_regime": str(row.get("technical_regime", "BEAR")),
             "horizon_score": round(c["horizon_score"], 2),
@@ -964,7 +1096,6 @@ def _build_allocation_payload(
                 "company_name": str(row.get("company_name", ticker)),
                 "sector": str(row.get("sector", "Unknown")),
                 "signal": str(row.get("signal", "NEUTRAL")),
-                "tier": alloc_entry["tier"] if alloc_entry else None,
                 **_extract_pillar_scores(row),
                 "technical_regime": str(row.get("technical_regime", "BEAR")),
                 "close": round(float(close_val), 2) if close_val is not None else None,
@@ -992,11 +1123,7 @@ def _build_allocation_payload(
     notice = (
         None
         if has_invested
-        else (
-            "No affordable qualifying BULLISH or NEUTRAL stocks available at this capital — 100% held in Money on Hold."
-            if mode == "optimal"
-            else "No affordable BULLISH stocks available at this capital — 100% held in Money on Hold."
-        )
+        else "No affordable BULLISH stocks at this capital — 100% held in Money on Hold."
     )
 
     return {
@@ -1110,15 +1237,9 @@ def _build_rebalance_payload(
     new_shares: dict[str, int] = dict(held_shares)
 
     for t in list(held_shares.keys()):
-        sig = signal_by_ticker.get(t, "NEUTRAL")
-        alloc_item = target_allocs.get(t)
+        is_bullish = signal_by_ticker.get(t) == "BULLISH"
         target_w = target_weights.get(t, 0.0)
-        is_active_tier = (
-            (alloc_item is not None)
-            and (sig in {"BULLISH", "NEUTRAL"})
-            and (target_w > 0.0)
-        )
-        if not is_active_tier:
+        if not is_bullish or target_w <= 0.0:
             new_shares[t] = 0
             exited_tickers.append(t)
 
@@ -1130,14 +1251,25 @@ def _build_rebalance_payload(
     else:
         cap_factor = BEAR_REGIME_CAPITAL_CAP if below_sma200 else 1.0
         deployable_cap = total_equity * cap_factor
-        sector_cap_rupees = _effective_sector_ceiling(
+        reb_min_prices: dict[str, float] = {}
+        for item in target_payload["allocations"]:
+            t_sym = item["ticker"]
+            if t_sym in close_by_ticker:
+                sec = item["canonical_sector"]
+                p_val = float(close_by_ticker[t_sym])
+                if sec not in reb_min_prices or p_val < reb_min_prices[sec]:
+                    reb_min_prices[sec] = p_val
+
+        sector_limits_reb = {
+            sec: _sector_rupee_limit(deployable_cap, min_p)
+            for sec, min_p in reb_min_prices.items()
+        }
+        deployable_budget = min(
             deployable_cap,
-            target_payload["allocations"],
-        )
-        deployable_budget = (
-            deployable_cap
-            if deployable_cap < 10000.0
-            else total_equity * min(cap_factor, sum(target_weights.values()))
+            max(
+                float(target_payload["deployed_capital"]),
+                total_equity * min(cap_factor, sum(target_weights.values())),
+            ),
         )
 
         locked_tickers: set[str] = set()
@@ -1180,10 +1312,11 @@ def _build_rebalance_payload(
         for idx, c in enumerate(adjustable_pool):
             sec = c["canonical_sector"]
             price = c["close"]
+            sec_limit = sector_limits_reb.get(sec, MAX_SECTOR_WEIGHT * deployable_cap)
             if (
                 c["target_rupees"] > 0.0
                 and price <= remaining_budget + 1e-9
-                and cur_sector_spend.get(sec, 0.0) + price <= sector_cap_rupees + 1e-9
+                and cur_sector_spend.get(sec, 0.0) + price <= sec_limit + 1e-9
             ):
                 adj_shares[idx] = 1
                 adj_invested[idx] = price
@@ -1199,7 +1332,10 @@ def _build_rebalance_payload(
                 if c["target_rupees"] > adj_invested[idx] + 1e-9
                 and c["close"] <= remaining_budget + 1e-9
                 and cur_sector_spend.get(c["canonical_sector"], 0.0) + c["close"]
-                <= sector_cap_rupees + 1e-9
+                <= sector_limits_reb.get(
+                    c["canonical_sector"], MAX_SECTOR_WEIGHT * deployable_cap
+                )
+                + 1e-9
             ]
             if not affordable:
                 break
@@ -1250,7 +1386,7 @@ def _build_rebalance_payload(
             )
         elif exited_tickers:
             rebalance_reason = (
-                f"Immediate exit triggered for BEARISH or unqualified tickers: {', '.join(exited_tickers)}."
+                f"Immediate exit triggered for non-BULLISH/ineligible tickers: {', '.join(exited_tickers)}."
             )
         elif has_any_change:
             rebalance_reason = (
@@ -1273,20 +1409,13 @@ def _build_rebalance_payload(
         delta_qty = nxt_qty - cur_qty
         post_val = round(nxt_qty * price, 2)
         deployed_after += post_val
-        sig = signal_by_ticker.get(t, "NEUTRAL")
-        alloc_item = target_allocs.get(t)
-        tier_label = (
-            alloc_item.get("tier")
-            if alloc_item
-            else ("Core" if sig == "BULLISH" else "Satellite")
-        )
 
         if cur_qty == 0 and nxt_qty == 0 and tgt_w <= 0.0:
             continue
 
         if t in exited_tickers:
             action = "SELL"
-            pos_reason = "Signal is BEARISH or below Satellite quality/expectancy floor"
+            pos_reason = "Signal no longer BULLISH or non-positive expected return"
         elif delta_qty < 0:
             action = "SELL"
             pos_reason = (
@@ -1297,13 +1426,13 @@ def _build_rebalance_payload(
         elif delta_qty > 0:
             action = "BUY"
             pos_reason = (
-                f"New qualified {tier_label} ({sig}) entry"
+                "New qualified BULLISH entry"
                 if cur_qty == 0
                 else f"Underweight beyond ±{REBALANCE_DRIFT_BAND * 100.0:.0f}% band"
             )
         else:
             action = "HOLD"
-            pos_reason = f"Continuing {sig} within ±{REBALANCE_DRIFT_BAND * 100.0:.0f}% drift band"
+            pos_reason = f"Continuing BULLISH within ±{REBALANCE_DRIFT_BAND * 100.0:.0f}% drift band"
 
         pos_entry = {
             "ticker": t,
@@ -1451,6 +1580,344 @@ class RebalanceRequest(BaseModel):
     horizon: int = DEFAULT_HORIZON_DAYS
 
 
+class CommitPositionItem(BaseModel):
+    """Single position item inside a committed allocation snapshot."""
+
+    ticker: str
+    shares: int = Field(ge=0)
+    price: float = Field(default=0.0, ge=0.0)
+
+
+class CommitPortfolioRequest(BaseModel):
+    """Commit generated allocation either by replacing or merging stored holdings."""
+
+    mode: Literal["replace", "merge"] = "replace"
+    money_on_hold: float = Field(default=0.0, ge=0.0)
+    positions: list[CommitPositionItem] = Field(default_factory=list)
+    horizon_days: int = DEFAULT_HORIZON_DAYS
+
+
+class StorePositionRequest(BaseModel):
+    """Manual position log or edit request payload."""
+
+    ticker: str
+    shares: int = Field(gt=0)
+    avg_buy_price: float = Field(gt=0.0)
+    buy_date: str | None = None
+    money_on_hold: float | None = Field(default=None, ge=0.0)
+    action: Literal["merge", "set"] = "merge"
+    horizon_days: int = DEFAULT_HORIZON_DAYS
+
+
+def _today_ist_str() -> str:
+    """Return current calendar date string in IST."""
+    return datetime.now(IST).strftime("%Y-%m-%d")
+
+
+def _load_stored_portfolio() -> dict[str, Any]:
+    """Read and normalize stored portfolio JSON from disk safely."""
+    empty: dict[str, Any] = {
+        "updated_at": None,
+        "money_on_hold": 0.0,
+        "positions": [],
+    }
+    with _PORTFOLIO_LOCK:
+        if not STORED_PORTFOLIO_PATH.exists() or STORED_PORTFOLIO_PATH.stat().st_size == 0:
+            return empty
+        try:
+            raw = json.loads(STORED_PORTFOLIO_PATH.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return empty
+
+    if not isinstance(raw, dict):
+        return empty
+
+    normalized_positions: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for item in raw.get("positions", []):
+        if not isinstance(item, dict):
+            continue
+        t = str(item.get("ticker", "")).strip().upper()
+        try:
+            qty = int(item.get("shares", 0))
+            avg_px = float(item.get("avg_buy_price", 0.0))
+        except (TypeError, ValueError):
+            continue
+        if not t or qty <= 0 or avg_px < 0.0 or t in seen:
+            continue
+        seen.add(t)
+        raw_date = str(item.get("buy_date") or "").strip() or _today_ist_str()
+        normalized_positions.append(
+            {
+                "ticker": t,
+                "shares": qty,
+                "avg_buy_price": round(avg_px, 2),
+                "buy_date": raw_date,
+            }
+        )
+
+    try:
+        cash = max(0.0, float(raw.get("money_on_hold", 0.0)))
+    except (TypeError, ValueError):
+        cash = 0.0
+
+    return {
+        "updated_at": raw.get("updated_at"),
+        "money_on_hold": round(cash, 2),
+        "positions": normalized_positions,
+    }
+
+
+def _save_stored_portfolio(data: dict[str, Any]) -> dict[str, Any]:
+    """Atomically persist stored portfolio JSON to disk."""
+    clean_payload = {
+        "updated_at": datetime.now(timezone.utc).isoformat(),
+        "money_on_hold": round(max(0.0, float(data.get("money_on_hold", 0.0))), 2),
+        "positions": [
+            {
+                "ticker": str(pos["ticker"]).strip().upper(),
+                "shares": int(pos["shares"]),
+                "avg_buy_price": round(float(pos["avg_buy_price"]), 2),
+                "buy_date": str(pos.get("buy_date") or _today_ist_str()).strip(),
+            }
+            for pos in data.get("positions", [])
+            if int(pos.get("shares", 0)) > 0
+        ],
+    }
+    with _PORTFOLIO_LOCK:
+        STORED_PORTFOLIO_PATH.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=str(STORED_PORTFOLIO_PATH.parent),
+            delete=False,
+            suffix=".tmp",
+        ) as tmp_file:
+            json.dump(clean_payload, tmp_file, indent=2, ensure_ascii=False, allow_nan=False)
+            tmp_path = Path(tmp_file.name)
+        tmp_path.replace(STORED_PORTFOLIO_PATH)
+    return clean_payload
+
+
+def _build_stored_portfolio_summary(horizon_days: int = DEFAULT_HORIZON_DAYS) -> dict[str, Any]:
+    """Enrich stored holdings with live market prices, rebalance flags, and horizon forecasts."""
+    clamped_horizon = max(MIN_HORIZON_DAYS, min(MAX_HORIZON_DAYS, int(horizon_days)))
+    stored = _load_stored_portfolio()
+    positions_raw: list[dict[str, Any]] = stored["positions"]
+    money_on_hold = round(max(0.0, float(stored["money_on_hold"])), 2)
+
+    cache = _ensure_cache()
+    results: list[dict[str, Any]] = cache["results"]
+    market_stats: dict[str, dict[str, Any]] = cache["market_stats"]
+    nifty_details: dict[str, Any] = cache["nifty_details"]
+    below_sma200 = bool(nifty_details.get("below_sma200", False))
+    nifty_regime = str(nifty_details.get("state", "BULL"))
+
+    if not positions_raw:
+        return {
+            "has_positions": False,
+            "updated_at": stored.get("updated_at"),
+            "horizon_days": clamped_horizon,
+            "risk_profile": _horizon_risk_profile(clamped_horizon),
+            "nifty_regime": nifty_regime,
+            "below_sma200": below_sma200,
+            "total_invested": 0.0,
+            "total_current_value": 0.0,
+            "money_on_hold": money_on_hold,
+            "total_portfolio_value": money_on_hold,
+            "unrealized_pnl": 0.0,
+            "unrealized_pnl_pct": 0.0,
+            "estimated_net_pnl": 0.0,
+            "expected_portfolio_value": money_on_hold,
+            "expected_pnl": 0.0,
+            "expected_pnl_pct": 0.0,
+            "expected_range_low": money_on_hold,
+            "expected_range_high": money_on_hold,
+            "action_counts": {"EXIT": 0, "TRIM": 0, "ADD": 0, "HOLD": 0},
+            "positions": [],
+        }
+
+    row_by_ticker = {
+        str(row["ticker"]).strip().upper(): row
+        for row in results
+        if row.get("ticker")
+    }
+
+    preliminary: list[dict[str, Any]] = []
+    raw_total_invested = 0.0
+    raw_total_current = 0.0
+
+    for pos in positions_raw:
+        ticker = pos["ticker"]
+        shares = int(pos["shares"])
+        avg_buy_price = float(pos["avg_buy_price"])
+        row = row_by_ticker.get(ticker, {})
+        watchlist_info = settings.SURVEYOR_WATCHLIST.get(ticker, {})
+        name = str(row.get("company_name") or watchlist_info.get("name") or ticker)
+        sector = str(row.get("sector") or watchlist_info.get("sector") or "Unknown")
+        signal = str(row.get("signal", "NEUTRAL"))
+        tech_score = float(row.get("technical_score", 50.0))
+
+        stats = market_stats.get(ticker)
+        if not stats or stats.get("close") is None:
+            fallback_df = _load_raw_ohlcv(ticker)
+            fallback_stats = _extract_market_stats(fallback_df)
+            if fallback_stats.get("close") is not None:
+                stats = fallback_stats
+            else:
+                stats = stats or {}
+
+        close_val = stats.get("close") or _to_clean_float(row.get("close")) or avg_buy_price
+        close_price = float(close_val)
+        invested_exact = shares * avg_buy_price
+        current_exact = shares * close_price
+        raw_total_invested += invested_exact
+        raw_total_current += current_exact
+
+        preliminary.append(
+            {
+                "ticker": ticker,
+                "name": name,
+                "sector": sector,
+                "signal": signal,
+                "shares": shares,
+                "avg_buy_price": round(avg_buy_price, 2),
+                "buy_date": pos["buy_date"],
+                "close_price": round(close_price, 2),
+                "invested_exact": invested_exact,
+                "current_exact": current_exact,
+                "tech_score": tech_score,
+                "stats": stats,
+            }
+        )
+
+    raw_total_portfolio = raw_total_current + money_on_hold
+    target_weight_by_ticker: dict[str, float] = {}
+    if raw_total_portfolio > 0.0:
+        target_payload = _build_allocation_payload(
+            cache=cache,
+            capital=raw_total_portfolio,
+            mode="optimal",
+            horizon=clamped_horizon,
+        )
+        target_weight_by_ticker = {
+            item["ticker"]: float(item["target_weight_pct"])
+            for item in target_payload["allocations"]
+        }
+
+    band_pct = REBALANCE_DRIFT_BAND * 100.0
+    time_scale = math.sqrt(clamped_horizon / 252.0)
+    raw_expected_pnl_total = 0.0
+    half_sigma_band = 0.0
+    action_counts = {"EXIT": 0, "TRIM": 0, "ADD": 0, "HOLD": 0}
+    enriched_positions: list[dict[str, Any]] = []
+
+    for item in preliminary:
+        invested_exact = item["invested_exact"]
+        current_exact = item["current_exact"]
+        pnl_exact = current_exact - invested_exact
+        pnl_pct = (
+            ((item["close_price"] / item["avg_buy_price"]) - 1.0) * 100.0
+            if item["avg_buy_price"] > 0.0
+            else 0.0
+        )
+
+        cur_w_pct = (
+            (current_exact / raw_total_portfolio) * 100.0
+            if raw_total_portfolio > 0.0
+            else 0.0
+        )
+        tgt_w_pct = target_weight_by_ticker.get(item["ticker"], 0.0)
+        sig = item["signal"]
+
+        if sig == "BEARISH" or below_sma200:
+            action = "EXIT"
+        elif cur_w_pct - tgt_w_pct > band_pct + 1e-9:
+            action = "TRIM"
+        elif tgt_w_pct - cur_w_pct > band_pct + 1e-9:
+            action = "ADD"
+        else:
+            action = "HOLD"
+        action_counts[action] += 1
+
+        exp_ret = _probability_weighted_return(
+            stats=item["stats"],
+            tech_score=item["tech_score"],
+            horizon_days=clamped_horizon,
+        )
+        vol_20d = float(item["stats"].get("vol_20d") or 0.0)
+        pos_exp_pnl = current_exact * exp_ret
+        pos_exp_val = current_exact + pos_exp_pnl
+        pos_exp_pct = exp_ret * 100.0
+        raw_expected_pnl_total += pos_exp_pnl
+        half_sigma_band += 0.5 * current_exact * vol_20d * time_scale
+
+        enriched_positions.append(
+            {
+                "ticker": item["ticker"],
+                "name": item["name"],
+                "sector": item["sector"],
+                "signal": sig,
+                "shares": item["shares"],
+                "avg_buy_price": item["avg_buy_price"],
+                "buy_date": item["buy_date"],
+                "close_price": item["close_price"],
+                "invested_value": round(invested_exact, 2),
+                "current_value": round(current_exact, 2),
+                "unrealized_pnl": round(pnl_exact, 2),
+                "unrealized_pnl_pct": round(pnl_pct, 2),
+                "current_weight_pct": round(cur_w_pct, 2),
+                "target_weight_pct": round(tgt_w_pct, 2),
+                "rebalance_action": action,
+                "expected_value": round(pos_exp_val, 2),
+                "expected_pnl": round(pos_exp_pnl, 2),
+                "expected_pnl_pct": round(pos_exp_pct, 2),
+            }
+        )
+
+    raw_unrealized_pnl = raw_total_current - raw_total_invested
+    unrealized_pnl_pct = (
+        (raw_unrealized_pnl / raw_total_invested) * 100.0
+        if raw_total_invested > 0.0
+        else 0.0
+    )
+    sell_stt = raw_total_current * DELIVERY_SELL_STT_RATE
+    taxable_gain = max(0.0, raw_unrealized_pnl - sell_stt)
+    estimated_net_pnl = raw_unrealized_pnl - sell_stt - (taxable_gain * STCG_TAX_RATE)
+
+    expected_portfolio_value = raw_total_portfolio + raw_expected_pnl_total
+    expected_pnl_pct = (
+        (raw_expected_pnl_total / raw_total_portfolio) * 100.0
+        if raw_total_portfolio > 0.0
+        else 0.0
+    )
+    expected_range_low = max(0.0, expected_portfolio_value - half_sigma_band)
+    expected_range_high = max(0.0, expected_portfolio_value + half_sigma_band)
+
+    return {
+        "has_positions": True,
+        "updated_at": stored.get("updated_at"),
+        "horizon_days": clamped_horizon,
+        "risk_profile": _horizon_risk_profile(clamped_horizon),
+        "nifty_regime": nifty_regime,
+        "below_sma200": below_sma200,
+        "total_invested": round(raw_total_invested, 2),
+        "total_current_value": round(raw_total_current, 2),
+        "money_on_hold": money_on_hold,
+        "total_portfolio_value": round(raw_total_portfolio, 2),
+        "unrealized_pnl": round(raw_unrealized_pnl, 2),
+        "unrealized_pnl_pct": round(unrealized_pnl_pct, 2),
+        "estimated_net_pnl": round(estimated_net_pnl, 2),
+        "expected_portfolio_value": round(expected_portfolio_value, 2),
+        "expected_pnl": round(raw_expected_pnl_total, 2),
+        "expected_pnl_pct": round(expected_pnl_pct, 2),
+        "expected_range_low": round(expected_range_low, 2),
+        "expected_range_high": round(expected_range_high, 2),
+        "action_counts": action_counts,
+        "positions": enriched_positions,
+    }
+
+
 @app.get("/api/allocate")
 def allocate_portfolio(
     capital: float = Query(100000.0, gt=0.0),
@@ -1494,3 +1961,189 @@ def rebalance_portfolio(payload: RebalanceRequest) -> dict[str, Any]:
         mode=payload.mode,
         horizon=clamped_horizon,
     )
+
+
+@app.get("/api/portfolio")
+def get_stored_portfolio(
+    horizon_days: int = Query(DEFAULT_HORIZON_DAYS),
+) -> dict[str, Any]:
+    """Return locally stored portfolio enriched with live P&L, rebalance, and projections."""
+    return _build_stored_portfolio_summary(horizon_days=horizon_days)
+
+
+@app.post("/api/portfolio/commit")
+def commit_stored_portfolio(payload: CommitPortfolioRequest) -> dict[str, Any]:
+    """Save generated allocations to local portfolio storage by replace or merge."""
+    cache = _ensure_cache()
+    market_stats: dict[str, dict[str, Any]] = cache["market_stats"]
+    results_map = {
+        str(r["ticker"]).strip().upper(): r
+        for r in cache["results"]
+        if r.get("ticker")
+    }
+    today_str = _today_ist_str()
+
+    def resolve_price(t_sym: str, submitted: float) -> float:
+        live_close = (market_stats.get(t_sym) or {}).get("close")
+        if live_close is None:
+            live_close = _to_clean_float((results_map.get(t_sym) or {}).get("close"))
+        if live_close is not None and float(live_close) > 0.0:
+            return float(live_close)
+        return float(submitted)
+
+    if payload.mode == "replace":
+        next_positions: list[dict[str, Any]] = []
+        by_ticker: dict[str, dict[str, Any]] = {}
+        for item in payload.positions:
+            t = item.ticker.strip().upper()
+            if not t or item.shares <= 0:
+                continue
+            px = resolve_price(t, item.price)
+            if px <= 0.0:
+                continue
+            if t in by_ticker:
+                existing = by_ticker[t]
+                old_q = int(existing["shares"])
+                new_q = old_q + int(item.shares)
+                existing["avg_buy_price"] = round(
+                    ((old_q * existing["avg_buy_price"]) + (int(item.shares) * px))
+                    / new_q,
+                    2,
+                )
+                existing["shares"] = new_q
+            else:
+                entry = {
+                    "ticker": t,
+                    "shares": int(item.shares),
+                    "avg_buy_price": round(px, 2),
+                    "buy_date": today_str,
+                }
+                by_ticker[t] = entry
+                next_positions.append(entry)
+
+        _save_stored_portfolio(
+            {
+                "money_on_hold": round(max(0.0, float(payload.money_on_hold)), 2),
+                "positions": next_positions,
+            }
+        )
+    else:
+        existing_data = _load_stored_portfolio()
+        merged_positions = list(existing_data["positions"])
+        by_ticker = {pos["ticker"]: pos for pos in merged_positions}
+
+        for item in payload.positions:
+            t = item.ticker.strip().upper()
+            if not t or item.shares <= 0:
+                continue
+            px = resolve_price(t, item.price)
+            if px <= 0.0:
+                continue
+            if t in by_ticker:
+                pos = by_ticker[t]
+                old_q = int(pos["shares"])
+                add_q = int(item.shares)
+                total_q = old_q + add_q
+                pos["avg_buy_price"] = round(
+                    ((old_q * float(pos["avg_buy_price"])) + (add_q * px)) / total_q,
+                    2,
+                )
+                pos["shares"] = total_q
+            else:
+                entry = {
+                    "ticker": t,
+                    "shares": int(item.shares),
+                    "avg_buy_price": round(px, 2),
+                    "buy_date": today_str,
+                }
+                by_ticker[t] = entry
+                merged_positions.append(entry)
+
+        updated_cash = round(
+            float(existing_data["money_on_hold"]) + max(0.0, float(payload.money_on_hold)),
+            2,
+        )
+        _save_stored_portfolio(
+            {
+                "money_on_hold": updated_cash,
+                "positions": merged_positions,
+            }
+        )
+
+    return _build_stored_portfolio_summary(horizon_days=payload.horizon_days)
+
+
+@app.post("/api/portfolio/position")
+def upsert_stored_position(payload: StorePositionRequest) -> dict[str, Any]:
+    """Add or update an individual holding in local stored portfolio JSON."""
+    t = payload.ticker.strip().upper()
+    if not t:
+        raise HTTPException(status_code=422, detail="Valid ticker symbol is required.")
+
+    existing_data = _load_stored_portfolio()
+    positions = list(existing_data["positions"])
+    buy_date = (payload.buy_date or "").strip() or _today_ist_str()
+
+    matched = next((pos for pos in positions if pos["ticker"] == t), None)
+    if matched is None:
+        positions.append(
+            {
+                "ticker": t,
+                "shares": int(payload.shares),
+                "avg_buy_price": round(float(payload.avg_buy_price), 2),
+                "buy_date": buy_date,
+            }
+        )
+    elif payload.action == "set":
+        matched["shares"] = int(payload.shares)
+        matched["avg_buy_price"] = round(float(payload.avg_buy_price), 2)
+        matched["buy_date"] = buy_date
+    else:
+        old_q = int(matched["shares"])
+        add_q = int(payload.shares)
+        total_q = old_q + add_q
+        matched["avg_buy_price"] = round(
+            ((old_q * float(matched["avg_buy_price"])) + (add_q * float(payload.avg_buy_price)))
+            / total_q,
+            2,
+        )
+        matched["shares"] = total_q
+        matched["buy_date"] = buy_date
+
+    next_cash = (
+        round(float(payload.money_on_hold), 2)
+        if payload.money_on_hold is not None
+        else float(existing_data["money_on_hold"])
+    )
+    _save_stored_portfolio({"money_on_hold": next_cash, "positions": positions})
+    return _build_stored_portfolio_summary(horizon_days=payload.horizon_days)
+
+
+@app.delete("/api/portfolio/position/{ticker}")
+def delete_stored_position(
+    ticker: str,
+    horizon_days: int = Query(DEFAULT_HORIZON_DAYS),
+) -> dict[str, Any]:
+    """Remove a sold ticker position from local stored portfolio JSON."""
+    norm_t = ticker.strip().upper()
+    existing_data = _load_stored_portfolio()
+    remaining = [pos for pos in existing_data["positions"] if pos["ticker"] != norm_t]
+    if len(remaining) == len(existing_data["positions"]):
+        raise HTTPException(status_code=404, detail=f"Position {norm_t} not found.")
+
+    _save_stored_portfolio(
+        {
+            "money_on_hold": existing_data["money_on_hold"],
+            "positions": remaining,
+        }
+    )
+    return _build_stored_portfolio_summary(horizon_days=horizon_days)
+
+
+@app.delete("/api/portfolio")
+def clear_stored_portfolio(
+    horizon_days: int = Query(DEFAULT_HORIZON_DAYS),
+) -> dict[str, Any]:
+    """Clear all stored positions and reset Money on Hold to zero."""
+    _save_stored_portfolio({"money_on_hold": 0.0, "positions": []})
+    return _build_stored_portfolio_summary(horizon_days=horizon_days)

@@ -75,3 +75,4 @@ data/cleaned/*
 !data/validation/
 !data/validation/golden_headlines.json
 data/whiteboard.json
+data/stored_portfolio.json
