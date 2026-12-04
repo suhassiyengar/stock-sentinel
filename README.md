@@ -1,54 +1,49 @@
-# Stock Sentinel
+# Stock Sentinel (v1.0)
 
-A modular Python scaffold for a 3-model live stock prediction and risk-gating system.
+Quantitative NSE equity signal, walk-forward validation, and whole-share portfolio optimization engine built with FastAPI, calibrated `SVM_RBF`, sector-aware fundamentals, and `FinBERT` headline sentiment.
 
-> **Status:** Initial repository scaffold and ingestion/cleaning layout only. No ML/NLP model weights, training code, or heavy inference dependencies are included yet.
+---
 
-## 3-Model Pipeline Architecture
+## Core Architecture
 
-```text
-  [Global News Feeds (RSS / Yahoo)]
-                 │
-                 ▼
-       src/ingestion/global_news.py
-                 │  (raw headlines -> data/raw/)
-                 ▼
-       src/cleaning/text_cleaner.py
-                 │  (deduped text -> data/cleaned/)
-                 ▼
-    ┌────────────────────────────────────────────────────────┐
-    │  Model 3: Silent Guardian (src/models/guardian.py)     │
-    │  Monitors macro/market risk -> updates shared state    │
-    └────────────────────────────────────────────────────────┘
-                 │  sets GREEN / YELLOW / RED
-                 ▼
-       src/state/whiteboard.py  ◄───────────────────────────┐
-                 │                                          │
-                 ▼                                          │
-    ┌────────────────────────────────────┐                  │
-    │ Model 1: Company News Encoder      │                  │
-    │ (src/models/company_reader.py)     │                  │
-    └────────────────────────────────────┘                  │
-                 │  company signal                          │
-                 ▼                                          │
-    ┌────────────────────────────────────┐                  │
-    │ Model 2: Live Price Reaction       │──────────────────┘
-    │ (src/models/live_trader.py)        │  reads risk state
-    └────────────────────────────────────┘
-```
+1. **Resilient Market & News Ingestion (`src/ingestion/company_data.py`):**
+   - Fetches auto-adjusted (`auto_adjust=True`) daily OHLCV history back to `2018-01-01` via `yfinance` (`^NSEI` benchmark fetched from `2017-01-01` in watchlist CLI mode) and snapshots 16 company fundamentals (`FUNDAMENTAL_KEYS`).
+   - Collects Google News RSS headlines per ticker using `feedparser>=6.0.14` with a standard-library `urllib.request` + `xml.etree.ElementTree` fallback parser, jittered `1.0–1.6s` inter-ticker pacing, and up to two exponential-backoff retries (`2.0s`, `5.0s`) on HTTP `429`.
 
-### Components
+2. **Three-Pillar Signal Engine (`src/features/company_features.py`, `src/models/surveyor.py`):**
+   - **Technical Pillar (`45%`):** `CalibratedClassifierCV(SVC(kernel="rbf", C=0.5), method="sigmoid", cv=3)` trained on 17 stationary stock and `^NSEI` macro features over a `126`-trading-day rolling window with a strict `20`-trading-day forward label embargo (`LABEL_BUFFER_DAYS = 20`) and `58/42` probability hysteresis.
+   - **Fundamental Pillar (`30%`):** Corporate metrics (`P/E`, `P/B`, revenue/earnings growth, margins, ROE, debt-to-equity) plus automatic financial-sector scoring (`returnOnEquity`, `priceToBook`, `earningsGrowth`/`revenueGrowth`, `profitMargins`) for banks, NBFCs, and insurers (`HDFCBANK.NS`, `KOTAKBANK.NS`, `BAJFINANCE.NS`, `FEDERALBNK.NS`, `LICI.NS`) without missing-ratio penalties.
+   - **News Sentiment Pillar (`25%`):** Batched `ProsusAI/finbert` inference over company RSS headlines mapped onto a `0–100` scale.
+   - **Standalone Macro Monitor (`src/models/guardian.py`, `src/state/whiteboard.py`):** `facebook/bart-large-mnli` geopolitical/macro news monitor and whiteboard (`GREEN`, `YELLOW`, `RED`).
 
-1. **Ingestion (`src/ingestion/`)**
-   - `global_news.py`: Polls global RSS and Yahoo News feeds and stores raw payloads in `data/raw/`.
-2. **Cleaning (`src/cleaning/`)**
-   - `text_cleaner.py`: Normalizes text, strips markup, deduplicates headlines, and writes structured records to `data/cleaned/`.
-3. **Shared State (`src/state/`)**
-   - `whiteboard.py`: Holds the live market risk posture (`GREEN`, `YELLOW`, `RED`) shared across models.
-4. **Models (`src/models/`)**
-   - **Model 3 — Silent Guardian (`guardian.py`)**: Evaluates global news to set the macro risk posture on the whiteboard.
-   - **Model 1 — Company News Encoder (`company_reader.py`)**: Encodes company-specific news into trading signals.
-   - **Model 2 — Live Price Reaction (`live_trader.py`)**: Combines real-time price action with Model 1 signals while gating decisions on the Model 3 whiteboard posture.
+3. **Leak-Free Walk-Forward Backtester (`src/models/portfolio_backtest.py`):**
+   - Point-in-time OHLCV + `^NSEI` simulation anchored on the `^NSEI` trading calendar (`OOS_START_DATE = "2019-01-01"`) with `252`-bar dynamic IPO entry eligibility (e.g., `LICI.NS`), `1`-day signal-to-execution lag, `5`-trading-day weekly rebalance cadence, `±5%` drift bands, `50%` Nifty `200-SMA` bear circuit breaker, `20 bps` statutory vs `35 bps` all-in NSE delivery friction, `20%` April 1 Section 196 STCG tax, circular block bootstrap (`1,000` runs), and a `3x3x3` parameter sensitivity grid.
+
+4. **Live Allocation, Rebalancing & Local Portfolio Store (`src/api/server.py`, `frontend/index.html`):**
+   - Strictly filters deployable candidates to `signal == "BULLISH"` stocks under the `50%` `^NSEI < SMA_200` macro exposure cap and continuous indivisible-share sector ceilings (`max(0.35 * deployable_capital, min_sector_price)`).
+   - Optimizes whole-share allocations across arbitrary rupee budgets using a warm-started `DFS + Branch-and-Bound` integer solver (`max_nodes = 15000`) maximizing `expected_edge + 0.04 * unique_stocks - 0.65 * weight_tracking_penalty`.
+   - Tracks saved/manual holdings locally in `data/stored_portfolio.json` with live unrealized P&L, estimated post-STT/STCG net gains, `5–60d` horizon projections, and rebalance status tags (`EXIT`, `TRIM`, `ADD`, `HOLD`).
+
+---
+
+## Validated Parameters (`config/settings.py` & `src/models/surveyor.py`)
+
+| Parameter | Value | Role |
+| :--- | :--- | :--- |
+| `SVM_ROLLING_WINDOW` | `126` | Rolling trading-day fit window for `SVM_RBF` probability calibration |
+| `BULLISH_THRESHOLD` | `0.58` | Upper hysteresis threshold (`58.0` probability) for `BULL` regime entry |
+| `BEARISH_THRESHOLD` | `0.42` | Lower hysteresis threshold (`42.0` probability) for `BEAR` regime exit |
+| `REBALANCE_INTERVAL_DAYS` | `5` | Routine weekly rebalance cadence (trading days) |
+| `REBALANCE_DRIFT_BAND` | `0.05` | `±5%` position/exposure drift threshold before triggering trades |
+| `MIN_REBALANCE_TURNOVER` | `0.08` | `8%` minimum notional turnover filter when no forced exit is active |
+| `MAX_SECTOR_WEIGHT` | `0.35` | `35%` canonical sector exposure ceiling (`Financials` grouped) |
+| `MAX_STOCK_WEIGHT` / `OPTIMAL_MAX_STOCK_WEIGHT` | `0.25` / `0.40` | Per-stock caps in equal-weight vs `optimal` conviction sizing |
+| `BEAR_REGIME_CAPITAL_CAP` | `0.50` | Macro circuit breaker cutting equity exposure to `50%` when `^NSEI < SMA_200` |
+
+**Active 13-Ticker NSE Watchlist (`SURVEYOR_WATCHLIST`):**  
+`WIPRO.NS`, `KOTAKBANK.NS`, `KALYANKJIL.NS`, `RELIANCE.NS`, `SUNPHARMA.NS`, `MARUTI.NS`, `ITC.NS`, `LT.NS`, `HAL.NS`, `BAJFINANCE.NS`, `HDFCBANK.NS`, `LICI.NS`, `FEDERALBNK.NS`.
+
+---
 
 ## Project Structure
 
@@ -56,50 +51,69 @@ A modular Python scaffold for a 3-model live stock prediction and risk-gating sy
 stock-sentinel/
 ├── config/
 │   ├── __init__.py
-│   └── settings.py          # App config, feed URLs, polling intervals
+│   └── settings.py                  # Watchlist, strategy constants, and feed URLs
 ├── data/
-│   ├── raw/                 # Raw fetched headlines/data (gitignored)
-│   └── cleaned/             # Cleaned output ready for models (gitignored)
+│   ├── raw/companies/               # Ingested OHLCV CSVs, fundamentals JSON, RSS CSVs
+│   ├── cleaned/                     # Surveyor signals JSON and backtest CSVs
+│   └── stored_portfolio.json        # Local saved/manual holdings store (runtime)
+├── docs/
+│   ├── DEV_LOG.md                   # Engineering development & v1.0 release log
+│   ├── PROJECT_EVALUATION_SUMMARY.md
+│   └── assets/                      # Backtest charts
+├── frontend/
+│   └── index.html                   # Single-page allocator & stored portfolio UI
 ├── src/
-│   ├── __init__.py
-│   ├── ingestion/
-│   │   ├── __init__.py
-│   │   └── global_news.py   # Placeholder for RSS/Yahoo News fetcher (Model 3)
-│   ├── cleaning/
-│   │   ├── __init__.py
-│   │   └── text_cleaner.py  # Placeholder for deduplication & text cleaning
-│   ├── state/
-│   │   ├── __init__.py
-│   │   └── whiteboard.py    # Placeholder for shared state (GREEN/YELLOW/RED status)
-│   └── models/
-│       ├── __init__.py
-│       ├── guardian.py      # Placeholder for Model 3 (Silent Guardian)
-│       ├── company_reader.py# Placeholder for Model 1 (Company News Encoder)
-│       └── live_trader.py   # Placeholder for Model 2 (Live Price Reaction)
-├── tests/
-├── .env.example
-├── .gitignore
+│   ├── ingestion/company_data.py    # OHLCV, fundamentals, and rate-limited RSS ingestion
+│   ├── features/company_features.py # Technical indicators & sector-aware fundamentals
+│   ├── models/surveyor.py           # Model 1: Calibrated SVM_RBF + FinBERT engine
+│   ├── models/portfolio_backtest.py # Walk-forward ablations, tax, bootstrap, & grid
+│   ├── models/guardian.py           # Model 3: Silent Guardian macro risk classifier
+│   └── api/server.py                # FastAPI server, DFS+B&B optimizer, & portfolio store
 ├── requirements.txt
-└── README.md
+├── LICENSE                          # Apache License 2.0
+└── NOTICE                           # Attribution & financial non-advice disclaimer
 ```
 
-## Setup
+---
 
-1. Create and activate the virtual environment:
+## Quickstart
+
+1. Create and activate the virtual environment, then install dependencies:
 
    ```powershell
    python -m venv .venv
    .\.venv\Scripts\Activate.ps1
-   ```
-
-2. Install base dependencies:
-
-   ```powershell
    pip install -r requirements.txt
    ```
 
-3. Copy environment template and configure values:
+2. Fetch historical NSE OHLCV, fundamentals, and company headlines:
 
    ```powershell
-   Copy-Item .env.example .env
+   python -m src.ingestion.company_data
    ```
+
+3. Run the leak-free walk-forward backtest and ablation report:
+
+   ```powershell
+   python -m src.models.portfolio_backtest
+   ```
+
+4. Start the FastAPI web dashboard server:
+
+   ```powershell
+   uvicorn src.api.server:app --reload
+   ```
+
+### API Endpoints (`src/api/server.py`)
+
+- `GET /` — Serves the Stock Sentinel SPA (`frontend/index.html`).
+- `GET /api/status` & `POST /api/refresh` — Market-hours auto-sync status and manual `CompanySurveyor` rescan.
+- `GET /api/allocate` & `POST /api/allocate` — Exact-capital `DFS + Branch-and-Bound` allocation and `5–60d` horizon projections.
+- `POST /api/rebalance` — Stateful drift-band (`±5%`), minimum turnover (`8%`), macro breaker (`50%`), and non-`BULLISH` exit checks.
+- `GET /api/portfolio`, `POST /api/portfolio/commit`, `POST /api/portfolio/position`, `DELETE /api/portfolio/position/{ticker}`, `DELETE /api/portfolio` — Local stored portfolio persistence and live tracking.
+
+---
+
+## License & Disclaimer
+
+Licensed under the **Apache License, Version 2.0** (`Copyright 2026 Suhas Sreenath Iyengar`). See [LICENSE](LICENSE) and [NOTICE](NOTICE) for full license terms and the educational/research non-advice disclaimer.

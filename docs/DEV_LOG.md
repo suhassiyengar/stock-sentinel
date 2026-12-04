@@ -28,3 +28,31 @@
 ### Files Reviewed & Updated
 
 - `config/settings.py`, `requirements.txt`, `src/ingestion/company_data.py`, `src/features/company_features.py`, `src/models/surveyor.py`, `src/models/portfolio_backtest.py`, `src/api/server.py`, `frontend/index.html`, `docs/DEV_LOG.md`.
+
+---
+
+## [2026-12-04] — v1.0 Release Complete
+
+### Summary of Milestones
+
+- **Walk-Forward Strategy Validation (`config/settings.py`, `src/models/surveyor.py`, `src/models/portfolio_backtest.py`):**
+  - Finalized `126`-day rolling `SVM_RBF` (`CalibratedClassifierCV(SVC(kernel="rbf", C=0.5), method="sigmoid", cv=3)`), `58/42` calibrated probability hysteresis (`BULLISH_THRESHOLD = 0.58`, `BEARISH_THRESHOLD = 0.42`), `5`-trading-day weekly rebalance cadence (`REBALANCE_INTERVAL_DAYS = 5`), and `±5%` drift bands (`REBALANCE_DRIFT_BAND = 0.05`, `MIN_REBALANCE_TURNOVER = 0.08`) across `1,481` out-of-sample trading days (`1.07` Net Sharpe at `20 bps` statutory NSE delivery STT in `portfolio_backtest.csv`, `1.00` Sharpe at `35 bps` all-in friction, and `+14.19%` post-tax CAGR in `2023–2026` beating Nifty 50 by `+5.00%/yr` after `20%` Section 196 STCG tax).
+  - Reverted the experimental `75/25` Bull-Neutral live split from `config/settings.py`, `src/api/server.py`, and `frontend/index.html` back to the validated strictly `BULLISH`-only allocator while keeping historical Core-Satellite ablation defaults isolated locally inside `src/models/portfolio_backtest.py`.
+
+- **Sector-Aware Three-Pillar Scoring & Resilient Ingestion (`requirements.txt`, `src/ingestion/company_data.py`, `src/features/company_features.py`, `src/models/surveyor.py`):**
+  - Weighted financial-sector companies (`HDFCBANK.NS`, `KOTAKBANK.NS`, `BAJFINANCE.NS`, `FEDERALBNK.NS`, `LICI.NS`, plus any `Financial Services`, bank, lending, or insurance ticker) using `returnOnEquity` (`30%`), `priceToBook` (`25%`), `earningsGrowth` / `revenueGrowth` (`25%`), and `profitMargins` (`20%`) without penalizing missing `debtToEquity` or `freeCashflow` (`debt_penalty_skipped = True`).
+  - Paired technical (`45%`), fundamental (`30%`), and `ProsusAI/finbert` news sentiment (`25%`) scoring in `CompanySurveyor`, backed by `feedparser>=6.0.14`, built-in `urllib.request` + `xml.etree.ElementTree` fallback parsing (`_parse_rss_xml_fallback`), randomized `1.0–1.6s` inter-ticker delays, and `429` exponential-backoff retries (`2.0s`, `5.0s`).
+
+- **Model-Driven `DFS + Branch-and-Bound` Allocator & Local Portfolio Store (`src/api/server.py`):**
+  - Replaced two-phase greedy allocation and stepped rupee brackets with a warm-started `DFS + Branch-and-Bound` whole-share optimizer (`_allocate_bullish_dfs_bnb`, `max_nodes = 15000`, greedy round-robin + target-weight fill warm start, O(1) parabolic final-stock solver `_best_stock_utility_in_range`) optimizing risk-adjusted `expected_edge + 0.04 * unique_stocks - 0.65 * weight_tracking_penalty`.
+  - Applied continuous indivisible-share sector bounds (`_sector_rupee_limit`: `max(MAX_SECTOR_WEIGHT * deployable_capital, min_sector_price)`) and the `50%` `^NSEI < SMA_200` macro circuit breaker across both `POST /api/allocate` and `POST /api/rebalance`.
+  - Added crash-safe local persistence in `data/stored_portfolio.json` (`GET /api/portfolio`, `POST /api/portfolio/commit`, `POST /api/portfolio/position`, `DELETE /api/portfolio/position/{ticker}`, `DELETE /api/portfolio`) reporting live P&L, estimated post-STT (`0.1%`) / STCG (`20%`) net gains, horizon projections, and per-holding status (`EXIT`, `TRIM`, `ADD`, `HOLD`).
+
+- **Frontend Dashboard & Brand Intro (`frontend/index.html`):**
+  - Streamlined `frontend/index.html` with arbitrary exact rupee capital inputs (`min="1"`, `step="any"`), horizon slider (`5–60` trading days), clean `TICKER` breakdown rows, restored `#strategy-params` badge (`126d Rolling Window · 58/42 Hysteresis · ±5% Drift Band`), and the interactive **My Stored Portfolio** card (**Store Allocation**, **+ Log Trade**, 4 KPI tiles, holdings status table).
+  - Implemented a two-stage Netflix-style intro replacing the progress bar: an animated three-ribbon geometric `"S"` emblem SVG zooming into the multi-tone bluish `"Stock Sentinel"` gradient wordmark over a white-centered ambient-orb backdrop before fading smoothly into the dashboard (`prefers-reduced-motion` and click/keypress dismissal supported).
+
+### Release Artifacts Verified
+
+- `config/settings.py`, `requirements.txt`, `src/ingestion/company_data.py`, `src/features/company_features.py`, `src/models/surveyor.py`, `src/models/portfolio_backtest.py`, `src/api/server.py`, `frontend/index.html`, `LICENSE`, `NOTICE`, `README.md`, `docs/DEV_LOG.md`.
+
