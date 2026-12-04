@@ -4,6 +4,26 @@ Quantitative NSE equity signal, walk-forward validation, and whole-share portfol
 
 ---
 
+## Demo
+
+### Whole-Share Allocator & Outlook (`Optimal (Model)` · `20 Days` Balanced)
+![Stock Sentinel Allocator Dashboard](docs/assets/demo_dashboard_allocator.png)
+*Exact rupee budget (`₹10,000`) optimized across qualified `BULLISH` NSE picks (`Deployed ₹9,826.95`, `Money on Hold ₹173.05`) with `20-DAY OUTLOOK` vs `10-DAY BASELINE` projections and one-click `Store Allocation`.*
+
+### My Stored Portfolio (`data/stored_portfolio.json`)
+![My Stored Portfolio Tracking](docs/assets/demo_stored_portfolio.png)
+*Local holdings tracker displaying `TOTAL INVESTED` (`₹9,826.95`), estimated `Net after STT & STCG`, `20D EXPECTED OUTLOOK`, and drift/signal rebalance tags (`0 EXIT · 2 TRIM · 2 ADD · 1 HOLD`).*
+
+### Signal & Allocation Breakdown
+![Signal and Allocation Breakdown](docs/assets/demo_signal_breakdown.png)
+*Three-pillar (`TECH`, `FUND`, `NEWS`) scoring matrix assigning whole-share quantities strictly to qualified `BULLISH` signals while keeping `NEUTRAL` names unallocated.*
+
+### Horizon-Adaptive Allocation (`35 Days` · `Steady / Lower Risk`)
+![Horizon Slider Steady Risk Mode](docs/assets/demo_horizon_outlook.png)
+*Sliding the horizon control to `35 Days` shifts factor tilts toward steady medium-term fundamentals/stability (`Deployed ₹6,749.05`, `Money on Hold ₹3,250.95`) and compares the `35-DAY OUTLOOK` against the `20-DAY BASELINE`.*
+
+---
+
 ## Core Architecture
 
 1. **Resilient Market & News Ingestion (`src/ingestion/company_data.py`):**
@@ -59,7 +79,7 @@ stock-sentinel/
 ├── docs/
 │   ├── DEV_LOG.md                   # Engineering development & v1.0 release log
 │   ├── PROJECT_EVALUATION_SUMMARY.md
-│   └── assets/                      # Backtest charts
+│   └── assets/                      # Backtest charts & README demo screenshots
 ├── frontend/
 │   └── index.html                   # Single-page allocator & stored portfolio UI
 ├── src/
